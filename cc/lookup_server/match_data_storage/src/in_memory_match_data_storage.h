@@ -23,12 +23,12 @@
 
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "cc/core/interface/type_def.h"
-#include "cc/public/core/interface/execution_result.h"
-
+#include "cc/core/data_table/src/data_table_storage_mode.h"
 #include "cc/core/data_table/src/marked_data_table.h"
+#include "cc/core/interface/type_def.h"
 #include "cc/lookup_server/interface/match_data_storage_interface.h"
 #include "cc/lookup_server/scheme_validator/src/scheme_validator.h"
+#include "cc/public/core/interface/execution_result.h"
 #include "protos/lookup_server/backend/data_export_info.pb.h"
 #include "protos/lookup_server/backend/match_data_row.pb.h"
 #include "protos/lookup_server/backend/service_status.pb.h"
@@ -44,12 +44,14 @@ class InMemoryMatchDataStorage : public MatchDataStorageInterface {
   InMemoryMatchDataStorage() : data_table_() {}
 
   /**
-   * @brief Constructs storage using the provided number of hash buckets and
-   * storage mode configuration.
+   * @brief Constructs storage pre-reserving `expected_entry_count` entries (or
+   * initial hash buckets when OneTBB storage is used) with the specified
+   * `storage_mode`.
    */
-  explicit InMemoryMatchDataStorage(uint64_t bucket_count,
-                                    bool enable_packed_storage = true)
-      : data_table_(bucket_count, enable_packed_storage) {}
+  explicit InMemoryMatchDataStorage(
+      uint64_t expected_entry_count,
+      DataTableStorageMode storage_mode = DataTableStorageMode::kPackedTbb)
+      : data_table_(expected_entry_count, storage_mode) {}
 
   scp::core::ExecutionResult Init() noexcept override;
   scp::core::ExecutionResult Run() noexcept override;

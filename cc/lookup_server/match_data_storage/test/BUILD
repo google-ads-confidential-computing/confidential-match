@@ -24,6 +24,7 @@ cc_test(
         "-std=c++17",
     ],
     deps = [
+        "//cc/core/data_table/src:data_table_storage_mode",
         "//cc/external:google_gtest_main",
         "//cc/external:scp_core_execution_result_matchers",
         "//cc/external:scp_core_interface_lib",

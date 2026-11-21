@@ -22,7 +22,10 @@
 #include "absl/functional/bind_front.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/escaping.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/synchronization/notification.h"
 #include "absl/time/time.h"
 #include "cc/core/async/async_context.h"
@@ -75,7 +78,9 @@ using ::google::confidential_match::match_service::
 using ::google::protobuf::TextFormat;
 using ::google::scp::core::test::EqualsProto;
 using ::testing::_;
+using ::testing::AnyNumber;
 using ::testing::DoAll;
+using ::testing::ElementsAre;
 using ::testing::Invoke;
 using ::testing::Return;
 using ::testing::UnorderedPointwise;
@@ -3223,6 +3228,668 @@ TEST_F(KmsEncryptedMatchTaskTest, HashedPiiValidationCanBeEnabled) {
       /*enable_encrypted_country_zip_code=*/true,
       /*enable_hashed_pii_validation=*/true);
   EXPECT_TRUE(task.IsHashedPiiValidationEnabled());
+}
+
+// The ciphertext of the single-field match key in
+// KmsEncryptedMatchTaskSingleFieldTest.
+constexpr absl::string_view kCiphertext = "ciphertext";
+// A valid Base64 SHA-256 hash, which is detected as hashed.
+constexpr absl::string_view kHashedValue =
+    "BqJA0RzCAWdtqXb3tJNBGB/RgNo3y+QKd0MsCjZsgMM=";
+
+class KmsEncryptedMatchTaskSingleFieldTest : public KmsEncryptedMatchTaskTest {
+ protected:
+  // Runs a match for a request with one single-field match key of
+  // `field_type`, whose ciphertext `kCiphertext` decrypts to
+  // `decrypted_value` with `mock_key_`. Lookup Service matches every lookup
+  // key. Sets `lookup_request_` to the request sent to Lookup Service, if
+  // any, and returns the match response.
+  MatchResponse RunSingleFieldMatch(FieldType field_type,
+                                    absl::string_view decrypted_value,
+                                    bool enable_auto_detection) {
+    std::shared_ptr<MatchRequest> request =
+        CreateRequest(enable_auto_detection);
+    AddSingleField(*request->add_data_records(), field_type, kCiphertext,
+                   decrypted_value);
+    return RunMatch(request);
+  }
+
+  // Returns a request whose match keys are all encrypted with the same key,
+  // with plaintext PII auto-detection set to `enable_auto_detection`.
+  static std::shared_ptr<MatchRequest> CreateRequest(
+      bool enable_auto_detection) {
+    auto request = std::make_shared<MatchRequest>();
+    EXPECT_TRUE(TextFormat::ParseFromString(
+        R"pb(
+          application: APPLICATION_ECL
+          match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+          key_encoding: MATCH_KEY_ENCODING_BASE64
+          encryption_key {
+            wrapped_key {
+              key_type: KEY_TYPE_XCHACHA20_POLY1305
+              encrypted_dek: "test_dek"
+              kek_kms_resource_id: "test_kek_id"
+              gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+            }
+          }
+        )pb",
+        request.get()));
+    request->mutable_match_request_options()
+        ->set_enable_encrypted_plaintext_pii_auto_detection(
+            enable_auto_detection);
+    return request;
+  }
+
+  // Adds a single-field match key of `field_type` to `data_record`, whose
+  // `ciphertext` decrypts to `decrypted_value` with `mock_key_`.
+  void AddSingleField(backend::DataRecord& data_record, FieldType field_type,
+                      absl::string_view ciphertext,
+                      absl::string_view decrypted_value) {
+    Field* field = data_record.add_match_keys()->mutable_field();
+    field->set_type(field_type);
+    field->set_value(absl::Base64Escape(ciphertext));
+    EXPECT_CALL(*mock_key_, Decrypt(ciphertext))
+        .WillOnce(Return(std::string(decrypted_value)));
+  }
+
+  // Runs a match for `request`, whose match keys are decrypted with
+  // `mock_key_`. Lookup Service matches every lookup key. Sets
+  // `lookup_request_` to the request sent to Lookup Service, if any, and
+  // returns the match response.
+  MatchResponse RunMatch(std::shared_ptr<MatchRequest> request) {
+    EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+        .WillOnce(absl::bind_front(MockGetCryptoKeySuccess, mock_key_));
+    EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+        .Times(AnyNumber())
+        .WillRepeatedly([this](auto& ctx) {
+          lookup_request_ = *ctx.request;
+          LookupServiceResponse lookup_response;
+          for (const auto& record : ctx.request->data_records()) {
+            auto* result = lookup_response.add_lookup_results();
+            result->set_status(backend::LookupResult::STATUS_SUCCESS);
+            *result->mutable_client_data_record() = record;
+            result->add_matched_data_records()->mutable_lookup_key()->set_key(
+                record.lookup_key().key());
+          }
+          MockLookupSuccess(lookup_response, ctx);
+        });
+
+    MatchResponse response;
+    absl::Notification finished;
+    AsyncContext<MatchRequest, MatchResponse> context(
+        request,
+        [&](auto& ctx) {
+          EXPECT_THAT(ctx.status, IsOk());
+          if (ctx.response != nullptr) {
+            response = *ctx.response;
+          }
+          finished.Notify();
+        },
+        logger_);
+    kms_encrypted_match_task_.Match(context);
+    finished.WaitForNotification();
+    return response;
+  }
+
+  // Returns the matched value of the match key in `response`.
+  static std::string GetMatchedValue(const MatchResponse& response) {
+    return response.matched_data_records(0)
+        .matched_keys(0)
+        .field()
+        .matched_field_info()
+        .field_value();
+  }
+
+  std::shared_ptr<MockCryptoKey> mock_key_ = std::make_shared<MockCryptoKey>();
+  LookupServiceRequest lookup_request_;
+};
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest,
+       ForwardsEmailUntouchedWhenAutoDetectionIsDisabled) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash).Times(0);
+  EXPECT_CALL(*mock_key_, Encrypt).Times(0);
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_EMAIL, "John.Doe@Example.com",
+                          /*enable_auto_detection=*/false);
+
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape(kCiphertext));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            "John.Doe@Example.com");
+  EXPECT_EQ(GetMatchedValue(response), "John.Doe@Example.com");
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest, ForwardsHashedEmailUntouched) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash).Times(0);
+  EXPECT_CALL(*mock_key_, Encrypt).Times(0);
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_EMAIL, kHashedValue,
+                          /*enable_auto_detection=*/true);
+
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape(kCiphertext));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            kHashedValue);
+  EXPECT_EQ(GetMatchedValue(response), kHashedValue);
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest, ForwardsHashedPhoneUntouched) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash).Times(0);
+  EXPECT_CALL(*mock_key_, Encrypt).Times(0);
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_PHONE, kHashedValue,
+                          /*enable_auto_detection=*/true);
+
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape(kCiphertext));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            kHashedValue);
+  EXPECT_EQ(GetMatchedValue(response), kHashedValue);
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest,
+       NormalizesHashesAndEncryptsPlaintextEmail) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john.doe@example.com"))
+      .WillOnce(Return("hashed_email"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_email"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_EMAIL, " John.Doe@Example.com",
+                          /*enable_auto_detection=*/true);
+
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            "hashed_email");
+  // The match response holds the hash, never the plaintext.
+  EXPECT_EQ(GetMatchedValue(response), "hashed_email");
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest,
+       NormalizesHashesAndEncryptsPlaintextPhoneWithoutCountryCodeHint) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("+6502530000"))
+      .WillOnce(Return("hashed_phone"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_phone"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_PHONE, "(650) 253-0000",
+                          /*enable_auto_detection=*/true);
+
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            "hashed_phone");
+  EXPECT_EQ(GetMatchedValue(response), "hashed_phone");
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest,
+       HashesUnknownFormatEmailWithoutNormalizing) {
+  // A value without '@' is neither a hash nor a plaintext email, and SCP
+  // cannot normalize it, so it is hashed as is.
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("Not An Email"))
+      .WillOnce(Return("hashed_value"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_value"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_EMAIL, "Not An Email",
+                          /*enable_auto_detection=*/true);
+
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            "hashed_value");
+  EXPECT_EQ(GetMatchedValue(response), "hashed_value");
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest,
+       FailsMatchKeyWhenHashEncryptionFails) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john.doe@example.com"))
+      .WillOnce(Return("hashed_email"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_email"))
+      .WillOnce(Return(Status(Error::ENCRYPTION_ERROR, "encryption failure")));
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_EMAIL, "John.Doe@Example.com",
+                          /*enable_auto_detection=*/true);
+
+  EXPECT_EQ(lookup_request_.data_records_size(), 0);
+  const backend::MatchedField& matched_field =
+      response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(matched_field.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(matched_field.error_reason(),
+            backend::ERROR_REASON_ENCRYPTION_ERROR);
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest, FailsMatchKeyWhenHashingFails) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john.doe@example.com"))
+      .WillOnce(Return(absl::InternalError("hash failure")));
+  EXPECT_CALL(*mock_key_, Encrypt).Times(0);
+
+  MatchResponse response =
+      RunSingleFieldMatch(FieldType::FIELD_TYPE_EMAIL, "John.Doe@Example.com",
+                          /*enable_auto_detection=*/true);
+
+  EXPECT_EQ(lookup_request_.data_records_size(), 0);
+  const backend::MatchedField& matched_field =
+      response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(matched_field.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(matched_field.error_reason(), backend::ERROR_REASON_INTERNAL_ERROR);
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest,
+       NormalizesPlaintextEmailWithRequestNormalizerOptions) {
+  std::shared_ptr<MatchRequest> request =
+      CreateRequest(/*enable_auto_detection=*/true);
+  request->mutable_match_request_options()
+      ->mutable_user_data_normalizer_options()
+      ->mutable_email_normalizer_options()
+      ->set_strip_parts_after_plus_sign(false);
+  AddSingleField(*request->add_data_records(), FieldType::FIELD_TYPE_EMAIL,
+                 kCiphertext, "John.Doe+tag@gmail.com");
+  // With the default options, the "+tag" part would be stripped.
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("johndoe+tag@gmail.com"))
+      .WillOnce(Return("hashed_email"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_email"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response = RunMatch(request);
+
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            "hashed_email");
+  EXPECT_EQ(GetMatchedValue(response), "hashed_email");
+}
+
+TEST_F(KmsEncryptedMatchTaskSingleFieldTest,
+       FailedMatchKeyDoesNotAffectOtherKeyInSameKeyGroup) {
+  std::shared_ptr<MatchRequest> request =
+      CreateRequest(/*enable_auto_detection=*/true);
+  backend::DataRecord* data_record = request->add_data_records();
+  AddSingleField(*data_record, FieldType::FIELD_TYPE_EMAIL, "ciphertext_0",
+                 "John.Doe@Example.com");
+  AddSingleField(*data_record, FieldType::FIELD_TYPE_EMAIL, "ciphertext_1",
+                 "Jane.Roe@Example.com");
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john.doe@example.com"))
+      .WillOnce(Return("hashed_email_0"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("jane.roe@example.com"))
+      .WillOnce(Return("hashed_email_1"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_email_0"))
+      .WillOnce(Return("encrypted_hash_0"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_email_1"))
+      .WillOnce(Return(Status(Error::ENCRYPTION_ERROR, "encryption failure")));
+
+  MatchResponse response = RunMatch(request);
+
+  // Only the key whose hash was encrypted is looked up, and it still matches.
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().key(),
+            absl::Base64Escape("encrypted_hash_0"));
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            "hashed_email_0");
+  EXPECT_EQ(GetMatchedValue(response), "hashed_email_0");
+  const backend::MatchedField& failed_field =
+      response.matched_data_records(0).matched_keys(1).field();
+  EXPECT_EQ(failed_field.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(failed_field.error_reason(),
+            backend::ERROR_REASON_ENCRYPTION_ERROR);
+}
+
+// A valid hex SHA-256 hash, which is detected as hashed but has a different
+// length than `kHashedValue`.
+constexpr absl::string_view kHexHashedValue =
+    "06a240d11cc201676da976f7b49341181fd180da37cbe40a77432c0a366c80c3";
+
+// The decrypted parts of a composite address in a request.
+struct AddressInput {
+  std::string first_name;
+  std::string last_name;
+  std::string country_code;
+  std::string zip_code;
+};
+
+class KmsEncryptedMatchTaskCompositeAddressTest
+    : public KmsEncryptedMatchTaskTest {
+ protected:
+  // Runs a match for a request with one composite address in data record 0,
+  // whose names (and, if `encrypt_country_zip_code` is true, also its country
+  // and zip code) are encrypted with `mock_key_` and decrypt to the values in
+  // `address`. Data record 1 holds an email whose ciphertext decrypts to the
+  // hashed `kHashedValue`. Lookup Service matches every lookup key. Sets
+  // `lookup_request_` to the request sent to Lookup Service, if any, and
+  // returns the match response.
+  MatchResponse RunAddressMatch(const AddressInput& address,
+                                bool encrypt_country_zip_code,
+                                bool enable_auto_detection) {
+    auto request = std::make_shared<MatchRequest>();
+    EXPECT_TRUE(TextFormat::ParseFromString(
+        R"pb(
+          application: APPLICATION_ECL
+          match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+          key_encoding: MATCH_KEY_ENCODING_BASE64
+          encryption_key {
+            wrapped_key {
+              key_type: KEY_TYPE_XCHACHA20_POLY1305
+              encrypted_dek: "test_dek"
+              kek_kms_resource_id: "test_kek_id"
+              gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+            }
+          }
+        )pb",
+        request.get()));
+    *request->mutable_match_request_options()
+         ->mutable_user_data_normalizer_options() = normalizer_options_;
+    request->mutable_match_request_options()
+        ->set_enable_encrypted_plaintext_pii_auto_detection(
+            enable_auto_detection);
+
+    CompositeField* composite_field = request->add_data_records()
+                                          ->add_match_keys()
+                                          ->mutable_composite_field();
+    composite_field->set_type(backend::COMPOSITE_FIELD_TYPE_ADDRESS);
+    AddEncryptedValue(FieldType::FIELD_TYPE_FIRST_NAME, "enc_first",
+                      address.first_name, *composite_field);
+    AddEncryptedValue(FieldType::FIELD_TYPE_LAST_NAME, "enc_last",
+                      address.last_name, *composite_field);
+    if (encrypt_country_zip_code) {
+      // Encrypted country and zip codes are detected by their ciphertext
+      // length, so their ciphertexts must be long enough.
+      AddEncryptedValue(FieldType::FIELD_TYPE_COUNTRY_CODE,
+                        "enc_country_encrypted_address_part_0",
+                        address.country_code, *composite_field);
+      AddEncryptedValue(FieldType::FIELD_TYPE_ZIP_CODE,
+                        "enc_zip_code_encrypted_address_part_0",
+                        address.zip_code, *composite_field);
+    } else {
+      Field* country = composite_field->add_values();
+      country->set_type(FieldType::FIELD_TYPE_COUNTRY_CODE);
+      country->set_value(address.country_code);
+      Field* zip = composite_field->add_values();
+      zip->set_type(FieldType::FIELD_TYPE_ZIP_CODE);
+      zip->set_value(address.zip_code);
+    }
+
+    Field* email =
+        request->add_data_records()->add_match_keys()->mutable_field();
+    email->set_type(FieldType::FIELD_TYPE_EMAIL);
+    email->set_value(absl::Base64Escape("enc_email"));
+    EXPECT_CALL(*mock_key_, Decrypt("enc_email"))
+        .WillOnce(Return(std::string(kHashedValue)));
+
+    EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+        .WillOnce(absl::bind_front(MockGetCryptoKeySuccess, mock_key_));
+    EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+        .Times(AnyNumber())
+        .WillRepeatedly([this](auto& ctx) {
+          lookup_request_ = *ctx.request;
+          LookupServiceResponse lookup_response;
+          for (const auto& record : ctx.request->data_records()) {
+            auto* result = lookup_response.add_lookup_results();
+            result->set_status(backend::LookupResult::STATUS_SUCCESS);
+            *result->mutable_client_data_record() = record;
+            result->add_matched_data_records()->mutable_lookup_key()->set_key(
+                record.lookup_key().key());
+          }
+          MockLookupSuccess(lookup_response, ctx);
+        });
+
+    MatchResponse response;
+    absl::Notification finished;
+    AsyncContext<MatchRequest, MatchResponse> context(
+        request,
+        [&](auto& ctx) {
+          EXPECT_THAT(ctx.status, IsOk());
+          if (ctx.response != nullptr) {
+            response = *ctx.response;
+          }
+          finished.Notify();
+        },
+        logger_);
+    kms_encrypted_match_task_.Match(context);
+    finished.WaitForNotification();
+    return response;
+  }
+
+  // Adds a value of `field_type` to `composite_field` whose ciphertext
+  // `ciphertext` decrypts to `plaintext` with `mock_key_`.
+  void AddEncryptedValue(FieldType field_type, absl::string_view ciphertext,
+                         absl::string_view plaintext,
+                         CompositeField& composite_field) {
+    Field* field = composite_field.add_values();
+    field->set_type(field_type);
+    field->set_value(absl::Base64Escape(ciphertext));
+    EXPECT_CALL(*mock_key_, Decrypt(ciphertext))
+        .WillOnce(Return(std::string(plaintext)));
+  }
+
+  // Returns the lookup record sent for the address in data record 0.
+  const backend::LookupDataRecord* FindAddressLookupRecord() const {
+    for (const auto& record : lookup_request_.data_records()) {
+      for (const auto& metadata : record.metadata()) {
+        if (metadata.key() == "d" && metadata.int_value() == 0) {
+          return &record;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  // Returns the matched values of the address in `response`, in the order
+  // [first_name, last_name, country_code, zip_code].
+  static std::vector<std::string> GetMatchedAddressValues(
+      const MatchResponse& response) {
+    std::vector<std::string> values;
+    for (const auto& info : response.matched_data_records(0)
+                                .matched_keys(0)
+                                .composite_field()
+                                .matched_field_info()) {
+      values.push_back(info.field_value());
+    }
+    return values;
+  }
+
+  std::shared_ptr<MockCryptoKey> mock_key_ = std::make_shared<MockCryptoKey>();
+  backend::UserDataNormalizerOptions normalizer_options_;
+  LookupServiceRequest lookup_request_;
+};
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       NormalizesOnlyCountryAndZipCodeWhenAutoDetectionIsDisabled) {
+  // Match Service's existing country and zip code normalization is used, and
+  // the names are not normalized or hashed.
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("Mr. JohnDoeusa501"))
+      .WillOnce(Return("hashed_address"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_address"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response = RunAddressMatch({"Mr. John", "Doe", "USA", "501"},
+                                           /*encrypt_country_zip_code=*/false,
+                                           /*enable_auto_detection=*/false);
+
+  const backend::LookupDataRecord* record = FindAddressLookupRecord();
+  ASSERT_NE(record, nullptr);
+  EXPECT_EQ(record->lookup_key().key(), absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(record->lookup_key().decrypted_key(), "hashed_address");
+  EXPECT_THAT(GetMatchedAddressValues(response),
+              ElementsAre("Mr. John", "Doe", "USA", "501"));
+}
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       KeepsExistingNormalizationForHashedAddress) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash(absl::StrCat(
+                                 kHashedValue, kHashedValue, "usa501")))
+      .WillOnce(Return("hashed_address"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_address"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response = RunAddressMatch(
+      {std::string(kHashedValue), std::string(kHashedValue), "USA", "501"},
+      /*encrypt_country_zip_code=*/true, /*enable_auto_detection=*/true);
+
+  const backend::LookupDataRecord* record = FindAddressLookupRecord();
+  ASSERT_NE(record, nullptr);
+  EXPECT_EQ(record->lookup_key().key(), absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(record->lookup_key().decrypted_key(), "hashed_address");
+  EXPECT_THAT(GetMatchedAddressValues(response),
+              ElementsAre(kHashedValue, kHashedValue, "USA", "501"));
+}
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       NormalizesAndHashesPlaintextAddressWithPlaintextCountryAndZipCode) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return("hashed_first"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_last"));
+  // The 9-digit US zip code is truncated to 5 digits.
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_firsthashed_lastus94043"))
+      .WillOnce(Return("hashed_address"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_address"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response = RunAddressMatch(
+      {"Mr. John", " DOE ", "USA", "94043-1234"},
+      /*encrypt_country_zip_code=*/false, /*enable_auto_detection=*/true);
+
+  const backend::LookupDataRecord* record = FindAddressLookupRecord();
+  ASSERT_NE(record, nullptr);
+  EXPECT_EQ(record->lookup_key().key(), absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(record->lookup_key().decrypted_key(), "hashed_address");
+  // The match response holds the name hashes, never the plaintext names.
+  EXPECT_THAT(GetMatchedAddressValues(response),
+              ElementsAre("hashed_first", "hashed_last", "us", "94043"));
+}
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       NormalizesAndHashesPlaintextAddressWithEncryptedCountryAndZipCode) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return("hashed_first"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_last"));
+  // The US zip code is zero-padded to 5 digits.
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_firsthashed_lastus00501"))
+      .WillOnce(Return("hashed_address"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_address"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response = RunAddressMatch(
+      {"John", "Doe", "United States", "501"},
+      /*encrypt_country_zip_code=*/true, /*enable_auto_detection=*/true);
+
+  const backend::LookupDataRecord* record = FindAddressLookupRecord();
+  ASSERT_NE(record, nullptr);
+  EXPECT_EQ(record->lookup_key().key(), absl::Base64Escape("encrypted_hash"));
+  EXPECT_EQ(record->lookup_key().decrypted_key(), "hashed_address");
+  EXPECT_THAT(GetMatchedAddressValues(response),
+              ElementsAre("hashed_first", "hashed_last", "us", "00501"));
+}
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       AppliesNameNormalizerOptionsToPlaintextAddress) {
+  normalizer_options_.mutable_name_normalizer_options()
+      ->set_strip_common_prefixes(false);
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("mr. john"))
+      .WillOnce(Return("hashed_first"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_last"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_firsthashed_lastus94043"))
+      .WillOnce(Return("hashed_address"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_address"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response = RunAddressMatch({"Mr. John", "Doe", "US", "94043"},
+                                           /*encrypt_country_zip_code=*/false,
+                                           /*enable_auto_detection=*/true);
+
+  EXPECT_THAT(GetMatchedAddressValues(response),
+              ElementsAre("hashed_first", "hashed_last", "us", "94043"));
+}
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       HashesNamesOfUnknownFormatAddress) {
+  // Names that are both valid hashes of different lengths are of unknown
+  // format, so they are normalized and hashed like plaintext names.
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash(absl::AsciiStrToLower(kHashedValue)))
+      .WillOnce(Return("hashed_first"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash(kHexHashedValue))
+      .WillOnce(Return("hashed_last"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_firsthashed_lastus94043"))
+      .WillOnce(Return("hashed_address"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_address"))
+      .WillOnce(Return("encrypted_hash"));
+
+  MatchResponse response = RunAddressMatch(
+      {std::string(kHashedValue), std::string(kHexHashedValue), "US", "94043"},
+      /*encrypt_country_zip_code=*/false, /*enable_auto_detection=*/true);
+
+  EXPECT_THAT(GetMatchedAddressValues(response),
+              ElementsAre("hashed_first", "hashed_last", "us", "94043"));
+}
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       FailsOnlyAddressWhenAddressHashEncryptionFails) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return("hashed_first"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_last"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_firsthashed_lastus94043"))
+      .WillOnce(Return("hashed_address"));
+  EXPECT_CALL(*mock_key_, Encrypt("hashed_address"))
+      .WillOnce(Return(Status(Error::ENCRYPTION_ERROR, "encryption failure")));
+
+  MatchResponse response = RunAddressMatch({"John", "Doe", "US", "94043"},
+                                           /*encrypt_country_zip_code=*/false,
+                                           /*enable_auto_detection=*/true);
+
+  // Only the hashed email is looked up.
+  EXPECT_EQ(FindAddressLookupRecord(), nullptr);
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            kHashedValue);
+  const backend::MatchedCompositeField& matched_address =
+      response.matched_data_records(0).matched_keys(0).composite_field();
+  EXPECT_EQ(matched_address.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(matched_address.error_reason(),
+            backend::ERROR_REASON_ENCRYPTION_ERROR);
+}
+
+TEST_F(KmsEncryptedMatchTaskCompositeAddressTest,
+       FailsOnlyAddressWhenNameHashingFails) {
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return(absl::InternalError("hash failure")));
+  EXPECT_CALL(*mock_key_, Encrypt).Times(0);
+
+  MatchResponse response = RunAddressMatch({"John", "Doe", "US", "94043"},
+                                           /*encrypt_country_zip_code=*/false,
+                                           /*enable_auto_detection=*/true);
+
+  EXPECT_EQ(FindAddressLookupRecord(), nullptr);
+  ASSERT_EQ(lookup_request_.data_records_size(), 1);
+  EXPECT_EQ(lookup_request_.data_records(0).lookup_key().decrypted_key(),
+            kHashedValue);
+  const backend::MatchedCompositeField& matched_address =
+      response.matched_data_records(0).matched_keys(0).composite_field();
+  EXPECT_EQ(matched_address.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(matched_address.error_reason(),
+            backend::ERROR_REASON_INTERNAL_ERROR);
 }
 }  // namespace
 }  // namespace google::confidential_match::match_service

@@ -28,6 +28,7 @@ cc_library(
         "-std=c++17",
     ],
     deps = [
+        "//cc/core/data_table/src:data_table_storage_mode",
         "//cc/core/data_table/src:marked_data_table_lib",
         "//cc/external:absl_span",
         "//cc/external:absl_str_format",

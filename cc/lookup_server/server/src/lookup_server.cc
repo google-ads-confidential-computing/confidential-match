@@ -34,6 +34,7 @@
 #include "cc/core/config_provider/src/config_provider.h"
 #include "cc/core/config_provider/src/env_config_provider.h"
 #include "cc/core/curl_client/src/http1_curl_client.h"
+#include "cc/core/data_table/src/data_table_storage_mode.h"
 #include "cc/core/http2_client/src/http2_client.h"
 #include "cc/core/http2_server/src/http2_server.h"
 #include "cc/core/interface/type_def.h"
@@ -275,6 +276,17 @@ CpioKeyFetcherOptions ConvertKeyFetcherOptions(const KeyFetcherOptions& proto) {
   for (const auto& config :
        proto.encryption_key_prefetch_config().keyset_prefetch_configs()) {
     options.encryption_key_prefetch_config_map[config.key_namespace()] = config;
+  }
+
+  options.encryption_key_enable_auto_refresh =
+      proto.encryption_key_enable_auto_refresh();
+  options.encryption_key_enable_incremental_prefetch =
+      proto.encryption_key_enable_incremental_prefetch();
+  if (proto.has_encryption_key_incremental_prefetch_time_duration()) {
+    options.encryption_key_incremental_prefetch_time_duration =
+        std::chrono::seconds(
+            proto.encryption_key_incremental_prefetch_time_duration()
+                .seconds());
   }
 
   return options;
@@ -848,6 +860,33 @@ ExecutionResult LookupServer::LoadParameters() noexcept {
   SCP_INFO(kComponentName, kZeroUuid, "Using enable_packed_storage value: %s",
            parameters_.enable_packed_storage ? "true" : "false");
 
+  bool enable_sharded_arena_storage;
+  if (!parameter_client_
+           ->GetBool(kEnableShardedArenaStorage, enable_sharded_arena_storage)
+           .Successful()) {
+    SCP_WARNING(kComponentName, kZeroUuid,
+                absl::StrFormat(
+                    "Failed to fetch %s from parameter client. Trying env vars",
+                    kEnableShardedArenaStorage));
+    ExecutionResult result = config_provider_->Get(
+        std::string(kEnableShardedArenaStorage), enable_sharded_arena_storage);
+    if (!result.Successful()) {
+      SCP_WARNING(
+          kComponentName, kZeroUuid,
+          absl::StrFormat(
+              "Failed to read whether to enable sharded arena storage, using "
+              "default of %s.",
+              parameters_.enable_sharded_arena_storage ? "true" : "false"));
+    } else {
+      parameters_.enable_sharded_arena_storage = enable_sharded_arena_storage;
+    }
+  } else {
+    parameters_.enable_sharded_arena_storage = enable_sharded_arena_storage;
+  }
+  SCP_INFO(kComponentName, kZeroUuid,
+           "Using enable_sharded_arena_storage value: %s",
+           parameters_.enable_sharded_arena_storage ? "true" : "false");
+
   uint64_t max_concurrent_streamed_file_reads;
   if (!parameter_client_
            ->GetSizeT(kMaxConcurrentStreamedFileReads,
@@ -1190,6 +1229,7 @@ ExecutionResult LookupServer::CreateComponents() noexcept {
 
   PrivateKeyClientOptions private_key_client_options;
   private_key_client_options.enable_gcp_kms_client_retries = true;
+  private_key_client_options.enable_gcp_kms_client_cache = true;
   private_key_client_options.gcp_kms_client_retry_initial_interval =
       kGcpKmsClientRetryInitialInterval;
   private_key_client_options.gcp_kms_client_retry_total_retries =
@@ -1281,9 +1321,14 @@ ExecutionResult LookupServer::CreateComponents() noexcept {
       std::make_shared<BlobStorageMatchDataProvider>(
           blob_storage_client_, data_provider_,
           parameters_.max_concurrent_streamed_file_reads, otel_metric_client_);
+  const DataTableStorageMode storage_mode =
+      parameters_.enable_sharded_arena_storage
+          ? DataTableStorageMode::kShardedArena
+          : (parameters_.enable_packed_storage
+                 ? DataTableStorageMode::kPackedTbb
+                 : DataTableStorageMode::kLegacyVector);
   match_data_storage_ = std::make_shared<InMemoryMatchDataStorage>(
-      parameters_.storage_hash_bucket_count_,
-      parameters_.enable_packed_storage);
+      parameters_.storage_hash_bucket_count_, storage_mode);
   match_data_loader_ = std::make_shared<MatchDataLoader>(
       data_provider_, streamed_match_data_provider_, match_data_storage_,
       metric_client_, otel_metric_client_, orchestrator_client_,

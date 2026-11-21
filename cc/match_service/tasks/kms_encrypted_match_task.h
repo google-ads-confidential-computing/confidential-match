@@ -18,6 +18,7 @@
 #define CC_MATCH_SERVICE_TASKS_KMS_ENCRYPTED_MATCH_TASK_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,6 +34,8 @@
 #include "cc/core/logger/logger_interface.h"
 #include "cc/match_service/crypto_client/crypto_client_interface.h"
 #include "cc/match_service/crypto_client/crypto_key_interface.h"
+#include "cc/match_service/data_format_detectors/user_data_detector.h"
+#include "cc/match_service/data_normalizer/user_data_normalizer.h"
 #include "cc/match_service/lookup_service_client/lookup_service_client_interface.h"
 #include "cc/match_service/tasks/match_task_interface.h"
 #include "cc/public/cpio/interface/metric_client/metric_client_interface.h"
@@ -127,7 +130,8 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
         metric_client_(metric_client),
         metric_namespace_(metric_namespace),
         enable_encrypted_country_zip_code_(enable_encrypted_country_zip_code),
-        enable_hashed_pii_validation_(enable_hashed_pii_validation) {}
+        enable_hashed_pii_validation_(enable_hashed_pii_validation),
+        user_data_normalizer_(sha256_hasher) {}
 
   // Returns whether match keys whose decrypted PII is not a valid hash are
   // failed (true) or only counted in shadow mode (false).
@@ -220,14 +224,31 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
       const encrypted_match_task_internal::KeyGroup& group,
       const CryptoKeyInterface& crypto_key);
 
-  // Helper to handle processing of single field types.
+  // Helper to handle processing of single field types. When plaintext PII
+  // auto-detection is enabled for the request, an email or phone number that
+  // is not detected as hashed is normalized, hashed, and encrypted with
+  // `crypto_key` before it is looked up.
   absl::Status ProcessSingleField(
       const encrypted_match_task_internal::EncryptedMatchKey& key,
-      absl::string_view decrypted_val, MatchRequestContext& state,
+      absl::string_view decrypted_val, const CryptoKeyInterface& crypto_key,
+      MatchRequestContext& state,
       backend::LookupServiceRequest& lookup_request);
 
+  // Normalizes a single-field match key (email or phone number) on a
+  // best-effort basis and returns its Base64 SHA-256 hash. Returns an error
+  // if `field_type` is not an email or phone number, or if normalization or
+  // hashing fails.
+  absl::StatusOr<std::string> NormalizeAndHashSingleField(
+      backend::FieldType field_type, absl::string_view decrypted_value,
+      const backend::UserDataNormalizerOptions& normalizer_options) const;
+
   // Helper to handle reconstruction, hashing, and encryption of composite
-  // fields. Requires decrypted field pairs.
+  // fields. Requires decrypted field pairs. When plaintext PII auto-detection
+  // is enabled for the request, an address that is not detected as hashed is
+  // normalized and its names are hashed; otherwise, only its country and zip
+  // code are normalized. In either case, the address parts are then
+  // concatenated, the resulting string is hashed, and the hash is encrypted
+  // with `crypto_key`.
   absl::Status ProcessCompositeField(
       absl::Span<const std::pair<backend::FieldType, absl::string_view>>
           decrypted_fields,
@@ -267,6 +288,11 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
   // plaintext PII auto-detection is disabled. When false, invalid values are
   // only counted (shadow mode).
   bool enable_hashed_pii_validation_ = false;
+  // Detects whether decrypted PII is hashed when plaintext PII auto-detection
+  // is enabled for a request.
+  UserDataDetector user_data_detector_;
+  // Normalizes and hashes decrypted plaintext PII using `sha256_hasher_`.
+  UserDataNormalizer user_data_normalizer_;
 };
 
 }  // namespace google::confidential_match::match_service

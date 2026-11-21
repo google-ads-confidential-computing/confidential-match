@@ -26,8 +26,6 @@
 #include "cc/core/common/uuid/src/uuid.h"
 #include "cc/core/data_table/src/error_codes.h"
 #include "cc/public/core/interface/execution_result.h"
-#include "google/protobuf/util/message_differencer.h"
-
 #include "protos/core/data_value.pb.h"
 #include "protos/core/data_value_internal.pb.h"
 
@@ -75,9 +73,9 @@ MarkedDataTable::MarkedDataTable() : data_table_() {
       boost::bimap<uint32_t, std::string>::value_type(0, ""));
 }
 
-MarkedDataTable::MarkedDataTable(uint64_t bucket_count,
-                                 bool enable_packed_storage)
-    : data_table_(bucket_count, enable_packed_storage) {
+MarkedDataTable::MarkedDataTable(uint64_t expected_entry_count,
+                                 DataTableStorageMode storage_mode)
+    : data_table_(expected_entry_count, storage_mode) {
   version_id_to_dataset_id_.insert(
       boost::bimap<uint32_t, std::string>::value_type(0, ""));
 }
@@ -156,10 +154,14 @@ ExecutionResult MarkedDataTable::FinalizeUpdate() noexcept {
                            GetPendingDatasetId()));
 
   uint64_t num_keys_removed = 0;
-  if (GetDatasetId().empty() && version_id_to_dataset_id_.size() == 2) {
-    // Optimization: Skip the table cleanup pass if (1) this is the startup
-    // data loading operation, and (2) the table does not contain data from a
-    // previously failed loading attempt from a different dataset.
+  if (data_table_.storage_mode() != DataTableStorageMode::kShardedArena &&
+      GetDatasetId().empty() && version_id_to_dataset_id_.size() == 2) {
+    // Optimization: Skip the table cleanup pass if (1) sharded arena
+    // compaction is disabled (kShardedArena still runs
+    // RemoveUnmatchedDataEntries on initial load to trim/compact shard arenas
+    // and purge dirty jemalloc pages), (2) this is the startup data loading
+    // operation, and (3) the table does not contain data from a previously
+    // failed loading attempt from a different dataset.
     SCP_INFO(kComponentName, kZeroUuid,
              "Skipping table cleanup operation for initial data load.");
   } else {
@@ -295,18 +297,30 @@ bool MarkedDataTable::IsUpdateInProgress() const noexcept {
 
 uint64_t MarkedDataTable::RemoveUnmatchedDataEntries(
     absl::string_view dataset_id_to_keep) noexcept {
-  CHECK(update_state_.load() == UpdateState::kFinalizingUpdate)
-      << "Outdated entries should only be removed when finalizing an update.";
+  const UpdateState current_state = update_state_.load();
+  CHECK(current_state == UpdateState::kFinalizingUpdate ||
+        current_state == UpdateState::kStartingUpdate)
+      << "Outdated entries should only be removed when starting or finalizing "
+         "an update.";
 
   uint32_t version_id_to_keep =
       version_id_to_dataset_id_.right.at(std::string(dataset_id_to_keep));
+  if (data_table_.storage_mode() == DataTableStorageMode::kShardedArena) {
+    SCP_INFO(kComponentName, kZeroUuid,
+             "Starting shard-by-shard cleanup and arena compaction.");
+    uint64_t num_keys_removed =
+        data_table_.RemoveUnmatchedVersionsAndCompact(version_id_to_keep);
+    SCP_INFO(kComponentName, kZeroUuid, "Finished cleaning outdated records.");
+    return num_keys_removed;
+  }
+
   std::vector<std::array<char, kMarkedDataTableKeyLength>> keys_to_remove;
 
   // Loop and collect keys with old data in a separate pass from the actual
   // data removal pass. Required because making updates while iterating is not
   // concurrent-safe
   uint64_t num_keys_searched = 0;
-  if (data_table_.IsPackedStorageEnabled()) {
+  if (data_table_.storage_mode() == DataTableStorageMode::kPackedTbb) {
     for (auto it = data_table_.Begin(); it != data_table_.End(); ++it) {
       if (it->second.version_id != version_id_to_keep) {
         keys_to_remove.push_back(it->first);
@@ -372,6 +386,22 @@ uint32_t MarkedDataTable::GetOrCreateVersionId(
     ++version_id;
   }
 
+  // If >254 consecutive updates with distinct dataset IDs were canceled
+  // without a single FinalizeUpdate(), purge any partial entries from those
+  // canceled updates and reclaim their version IDs so version_id stays < 255.
+  if (version_id >= kMixedVersionId) {
+    const std::string active_dataset_id = GetDatasetId();
+    RemoveUnmatchedDataEntries(active_dataset_id);
+    ClearAllVersionDatasetIdMappingsExcept(active_dataset_id);
+    version_id = next_potential_version_id_;
+    while (version_id_to_dataset_id_.left.count(version_id)) {
+      ++version_id;
+    }
+  }
+  CHECK_LT(version_id, kMixedVersionId)
+      << "Dataset version ID must be < " << static_cast<int>(kMixedVersionId)
+      << " to fit in 8-bit ArenaIndexEntry::version_id.";
+
   version_id_to_dataset_id_.insert(
       boost::bimap<uint32_t, std::string>::value_type(version_id,
                                                       std::string(dataset_id)));
@@ -381,17 +411,18 @@ uint32_t MarkedDataTable::GetOrCreateVersionId(
 
 void MarkedDataTable::ClearAllVersionDatasetIdMappingsExcept(
     absl::string_view dataset_id_to_keep) noexcept {
-  CHECK(update_state_.load() == UpdateState::kFinalizingUpdate)
+  const UpdateState current_state = update_state_.load();
+  CHECK(current_state == UpdateState::kFinalizingUpdate ||
+        current_state == UpdateState::kStartingUpdate)
       << "Clearing the version to dataset ID mapping should only be called "
-         "when finalizing an update.";
+         "when starting or finalizing an update.";
 
-  for (uint32_t i = 0; i <= next_potential_version_id_; ++i) {
-    auto it = version_id_to_dataset_id_.left.find(i);
-    if (it == version_id_to_dataset_id_.left.end()) {
-      continue;
-    }
+  for (auto it = version_id_to_dataset_id_.left.begin();
+       it != version_id_to_dataset_id_.left.end();) {
     if (it->second != dataset_id_to_keep) {
-      version_id_to_dataset_id_.left.erase(i);
+      it = version_id_to_dataset_id_.left.erase(it);
+    } else {
+      ++it;
     }
   }
   next_potential_version_id_ = 0;

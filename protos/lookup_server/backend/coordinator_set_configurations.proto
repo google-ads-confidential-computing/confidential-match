@@ -20,7 +20,7 @@ import "cc/public/cpio/utils/key_fetching/proto/encryption_key_prefetch_config.p
 import "cc/public/cpio/utils/key_fetching/proto/key_coordinator_configuration.proto";
 import "google/protobuf/duration.proto";
 
-// Next ID: 12
+// Next ID: 15
 message KeyFetcherOptions {
   bool prefetch_keys = 1 [default = false];
   bool prefetch_retry = 2 [default = false];
@@ -39,6 +39,11 @@ message KeyFetcherOptions {
   uint64 auto_refresh_key_cache_valid_in_days = 10 [default = 1];
   google.cmrt.sdk.v1.EncryptionKeyPrefetchConfig
       encryption_key_prefetch_config = 11;
+  bool encryption_key_enable_auto_refresh = 12 [default = false];
+  bool encryption_key_enable_incremental_prefetch = 13 [default = false];
+  // Default: 300s (5 minutes)
+  google.protobuf.Duration encryption_key_incremental_prefetch_time_duration =
+      14;
 }
 
 // Next ID: 3

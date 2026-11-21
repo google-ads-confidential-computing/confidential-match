@@ -68,6 +68,7 @@ cc_binary(
 )
 
 lookup_server_lib_deps = [
+    "//cc/core/data_table/src:data_table_storage_mode",
     "//cc/lookup_server/interface:lookup_server_interface_lib",
     "//cc/lookup_server/auth/src:auth",
     "//cc/lookup_server/crypto_client/src:crypto_client",

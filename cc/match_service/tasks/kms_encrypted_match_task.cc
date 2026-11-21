@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,12 +39,15 @@
 #include "cc/match_service/crypto_client/crypto_client_interface.h"
 #include "cc/match_service/crypto_client/crypto_key_interface.h"
 #include "cc/match_service/data_format_detectors/address_format_detector.h"
+#include "cc/match_service/data_format_detectors/user_data_detector.h"
+#include "cc/match_service/data_normalizer/user_data_normalizer.h"
 #include "cc/match_service/error/error.h"
 #include "cc/match_service/metrics/metrics_util.h"
 #include "cc/match_service/tasks/associated_data_collector.h"
 #include "cc/match_service/tasks/normalization_utils.h"
 #include "cc/match_service/validators/match_key_encoding_validator.h"
 #include "cc/public/cpio/interface/metric_client/metric_client_interface.h"
+#include "cc/public/cpio/utils/data_normalization/format_detection/detector.h"
 #include "protos/core/encryption_key_info.pb.h"
 #include "protos/match_service/backend/lookup.pb.h"
 #include "protos/match_service/backend/match_service.pb.h"
@@ -99,6 +103,7 @@ using ::google::confidential_match::match_service::
 using ::google::confidential_match::match_service::
     encrypted_match_task_internal::ReconstructAddressParts;
 using ::google::protobuf::RepeatedPtrField;
+using ::google::scp::cpio::UserDataFormat;
 
 // This corresponds to PUBLIC_CRYPTO_ERROR error code returned by the Lookup
 // Service.
@@ -302,12 +307,44 @@ ExtractDecryptedFields(
   return decrypted_fields;
 }
 
-// Normalizes, hashes, and encrypts the reconstructed address parts.
-absl::Status HashAndEncryptAddress(
-    const std::vector<std::string>& decrypted_parts,
-    const CryptoKeyInterface& crypto_key, const HasherInterface& sha256_hasher,
-    std::string& hashed_value, std::string& encrypted_hashed_value_b64) {
-  std::vector<std::string> normalized_parts = decrypted_parts;
+// Encrypts a hashed match key with `crypto_key` and returns it Base64 encoded.
+absl::StatusOr<std::string> EncryptHash(absl::string_view hashed_value,
+                                        const CryptoKeyInterface& crypto_key) {
+  std::string encrypted;
+  ASSIGN_OR_RETURN(encrypted, crypto_key.Encrypt(hashed_value));
+  return absl::Base64Escape(encrypted);
+}
+
+// The Base64 SHA-256 hash of a normalized match key, and that hash encrypted
+// with the KeyGroup's key and Base64 encoded.
+struct HashedLookupKey {
+  std::string hash;
+  std::string encrypted_hash;
+};
+
+// Hashes the concatenation of already normalized address parts and encrypts
+// the hash.
+absl::StatusOr<HashedLookupKey> PrepareAddressForLookup(
+    absl::Span<const std::string> normalized_parts,
+    const CryptoKeyInterface& crypto_key,
+    const HasherInterface& sha256_hasher) {
+  HashedLookupKey lookup_key;
+  std::string concatenated_hash_input = absl::StrJoin(normalized_parts, "");
+  ASSIGN_OR_RETURN(lookup_key.hash,
+                   sha256_hasher.Base64EncodedHash(concatenated_hash_input));
+
+  // Encrypt and encode Hash
+  ASSIGN_OR_RETURN(lookup_key.encrypted_hash,
+                   EncryptHash(lookup_key.hash, crypto_key));
+
+  return lookup_key;
+}
+
+// Returns a copy of hashed address parts with the country and zip code
+// normalized with Match Service's existing hashed PII normalization.
+absl::StatusOr<std::vector<std::string>>
+NormalizeCountryAndZipForAlreadyHashedAddress(
+    std::vector<std::string> address_parts) {
   size_t co_idx;
   ASSIGN_OR_RETURN(co_idx,
                    GetAddressFieldIndex(FieldType::FIELD_TYPE_COUNTRY_CODE));
@@ -315,21 +352,10 @@ absl::Status HashAndEncryptAddress(
   ASSIGN_OR_RETURN(pc_idx,
                    GetAddressFieldIndex(FieldType::FIELD_TYPE_ZIP_CODE));
 
-  std::string raw_country = normalized_parts[co_idx];
-  normalized_parts[co_idx] = NormalizeCountryCode(raw_country);
-  normalized_parts[pc_idx] =
-      NormalizeZipCode(normalized_parts[pc_idx], raw_country);
-
-  std::string concatenated_hash_input = absl::StrJoin(normalized_parts, "");
-  ASSIGN_OR_RETURN(hashed_value,
-                   sha256_hasher.Base64EncodedHash(concatenated_hash_input));
-
-  // Encrypt and encode Hash
-  std::string encrypted_hash;
-  ASSIGN_OR_RETURN(encrypted_hash, crypto_key.Encrypt(hashed_value));
-  encrypted_hashed_value_b64 = absl::Base64Escape(encrypted_hash);
-
-  return absl::OkStatus();
+  std::string raw_country = address_parts[co_idx];
+  address_parts[co_idx] = NormalizeCountryCode(raw_country);
+  address_parts[pc_idx] = NormalizeZipCode(address_parts[pc_idx], raw_country);
+  return address_parts;
 }
 
 // Copies over all shared information from a Field to a MatchedField.
@@ -1127,9 +1153,9 @@ KmsEncryptedMatchTask::GroupByEncryptionKey(const MatchRequest& request,
         }
       }
 
-      if (auto status = AddKeyToGroup(
-              request.key_encoding(), key, record_index, match_key_index, group,
-              match_response, enable_encrypted_country_zip_code_);
+      if (auto status = AddKeyToGroup(request.key_encoding(), key, record_index,
+                                      match_key_index, group, match_response,
+                                      enable_encrypted_country_zip_code_);
           !status.ok()) {
         MatchedKey* matched_key =
             match_response.mutable_matched_data_records(record_index)
@@ -1164,26 +1190,75 @@ KmsEncryptedMatchTask::DecryptKeysInGroup(
   return decrypted_strings;
 }
 
+absl::StatusOr<std::string> KmsEncryptedMatchTask::NormalizeAndHashSingleField(
+    FieldType field_type, absl::string_view decrypted_value,
+    const backend::UserDataNormalizerOptions& normalizer_options) const {
+  if (field_type == FieldType::FIELD_TYPE_EMAIL) {
+    return user_data_normalizer_.NormalizeAndHashEmail(decrypted_value,
+                                                       normalizer_options);
+  }
+  if (field_type == FieldType::FIELD_TYPE_PHONE) {
+    return user_data_normalizer_.NormalizeAndHashPhoneNumber(
+        decrypted_value, /*country_code_hint=*/std::nullopt,
+        normalizer_options);
+  }
+  return Status(
+      Error::INVALID_MATCH_KEY_FIELD,
+      "Expected email or phone field for single-field normalization.");
+}
+
 absl::Status KmsEncryptedMatchTask::ProcessSingleField(
     const EncryptedMatchKey& key, absl::string_view decrypted_val,
-    MatchRequestContext& state, backend::LookupServiceRequest& lookup_request) {
+    const CryptoKeyInterface& crypto_key, MatchRequestContext& state,
+    backend::LookupServiceRequest& lookup_request) {
   const KeyIndex& idx = key.key_index;
+  const MatchRequest& request = *state.match_context.request;
 
   // Build Lookup Record
-  const MatchKey& original_key =
-      state.match_context.request->data_records(idx.data_records_index)
-          .match_keys(idx.match_keys_index);
+  const MatchKey& original_key = request.data_records(idx.data_records_index)
+                                     .match_keys(idx.match_keys_index);
+
+  // The encrypted value sent to Lookup Service, and its decrypted value used
+  // for shard routing and the match response.
+  absl::string_view base64_encrypted_value = key.encrypted_match_key;
+  std::string encrypted_hash;
+  std::string decrypted_value;
+  bool should_normalize = false;
+  const FieldType field_type = original_key.field().type();
+  if (request.match_request_options()
+          .enable_encrypted_plaintext_pii_auto_detection() &&
+      (field_type == FieldType::FIELD_TYPE_EMAIL ||
+       field_type == FieldType::FIELD_TYPE_PHONE)) {
+    UserDataFormat format;
+    ASSIGN_OR_RETURN(format, user_data_detector_.DetectSingleField(
+                                 field_type, decrypted_val));
+    should_normalize = (format != UserDataFormat::kHashed);
+  }
+  if (should_normalize) {
+    // A value that is not detected as hashed (plaintext or unknown format) is
+    // normalized on a best-effort basis and hashed. Lookup Service expects
+    // encrypted hashes, so the hash is then encrypted with the group's key.
+    ASSIGN_OR_RETURN(
+        decrypted_value,
+        NormalizeAndHashSingleField(
+            field_type, decrypted_val,
+            request.match_request_options().user_data_normalizer_options()));
+    ASSIGN_OR_RETURN(encrypted_hash, EncryptHash(decrypted_value, crypto_key));
+    base64_encrypted_value = encrypted_hash;
+  } else {
+    decrypted_value.assign(decrypted_val);
+  }
 
   LookupDataRecord lookup_record;
   RETURN_IF_ERROR(ToLookupDataRecord(original_key.field(),
-                                     key.encrypted_match_key, decrypted_val,
+                                     base64_encrypted_value, decrypted_value,
                                      lookup_record));
   WriteMatchKeyIndexToMetadata(*lookup_record.mutable_metadata(),
                                idx.data_records_index, idx.match_keys_index);
 
-  // Store plain decrypted value for matching
+  // Store the decrypted value (or its hash, if it was normalized) for matching
   state.decrypted_values[idx.data_records_index][idx.match_keys_index] = {
-      std::string(decrypted_val)};
+      std::move(decrypted_value)};
 
   lookup_request.add_data_records()->Swap(&lookup_record);
   return absl::OkStatus();
@@ -1194,8 +1269,9 @@ absl::Status KmsEncryptedMatchTask::ProcessCompositeField(
         decrypted_fields,
     const KeyIndex& key_index, const CryptoKeyInterface& crypto_key,
     MatchRequestContext& state, backend::LookupServiceRequest& lookup_request) {
+  const MatchRequest& request = *state.match_context.request;
   const CompositeField& composite_field =
-      state.match_context.request->data_records(key_index.data_records_index)
+      request.data_records(key_index.data_records_index)
           .match_keys(key_index.match_keys_index)
           .composite_field();
 
@@ -1203,22 +1279,53 @@ absl::Status KmsEncryptedMatchTask::ProcessCompositeField(
   RETURN_IF_ERROR(ReconstructAddressParts(decrypted_fields, composite_field,
                                           decrypted_parts));
 
-  // Save decrypted values to generate the decrypted match response later
+  bool are_names_in_plaintext = false;
+  if (request.match_request_options()
+          .enable_encrypted_plaintext_pii_auto_detection()) {
+    UserDataFormat format;
+    ASSIGN_OR_RETURN(
+        format, user_data_detector_.DetectCompositeAddress(decrypted_parts));
+    are_names_in_plaintext = (format != UserDataFormat::kHashed);
+  }
+
+  // Save decrypted values to generate the decrypted match response later. An
+  // address that was normalized is saved with its hashed names and normalized
+  // country and zip code, so plaintext names are never returned.
   std::vector<std::string>& decrypted_address =
       state.decrypted_values[key_index.data_records_index]
                             [key_index.match_keys_index];
-  decrypted_address.assign(decrypted_parts.begin(), decrypted_parts.end());
-
-  std::string hashed_value;
-  std::string encrypted_hashed_value_b64;
-  RETURN_IF_ERROR(HashAndEncryptAddress(decrypted_parts, crypto_key,
-                                        *sha256_hasher_, hashed_value,
-                                        encrypted_hashed_value_b64));
+  std::vector<std::string> normalized_parts;
+  if (are_names_in_plaintext) {
+    // If the address is not detected as hashed (plaintext or unknown format),
+    // normalize and hash first and last names. Country and zip code are only
+    // normalized, not hashed since they are not hashed in the input.
+    // Normalization is best-effort.
+    ASSIGN_OR_RETURN(
+        decrypted_address,
+        user_data_normalizer_.NormalizeAndHashCompositeAddress(
+            decrypted_parts,
+            request.match_request_options().user_data_normalizer_options()));
+  } else {
+    // When names are already hashed (or auto-detection is disabled), the
+    // match response (decrypted_address) keeps the decrypted parts as-is,
+    // including unnormalized country and zip code.
+    decrypted_address = std::move(decrypted_parts);
+    // Normalize country and zip code only for lookup.
+    ASSIGN_OR_RETURN(
+        normalized_parts,
+        NormalizeCountryAndZipForAlreadyHashedAddress(decrypted_address));
+  }
+  HashedLookupKey lookup_key;
+  ASSIGN_OR_RETURN(lookup_key, PrepareAddressForLookup(
+                                   are_names_in_plaintext
+                                       ? absl::MakeConstSpan(decrypted_address)
+                                       : absl::MakeConstSpan(normalized_parts),
+                                   crypto_key, *sha256_hasher_));
 
   // Construct LookupDataRecord with hashed and encrypted values
   LookupDataRecord lookup_data_record;
-  RETURN_IF_ERROR(ToLookupDataRecord(composite_field, hashed_value,
-                                     encrypted_hashed_value_b64,
+  RETURN_IF_ERROR(ToLookupDataRecord(composite_field, lookup_key.hash,
+                                     lookup_key.encrypted_hash,
                                      lookup_data_record));
   WriteMatchKeyIndexToMetadata(*lookup_data_record.mutable_metadata(),
                                key_index.data_records_index,
@@ -1308,8 +1415,8 @@ KmsEncryptedMatchTask::CreateLookupRequest(
 
     absl::Status status;
     if (original_key.field_info_case() == MatchKey::kField) {
-      status = ProcessSingleField(sub_keys.front(), *sub_results.front(), state,
-                                  *lookup_request);
+      status = ProcessSingleField(sub_keys.front(), *sub_results.front(),
+                                  crypto_key, state, *lookup_request);
     } else if (original_key.field_info_case() == MatchKey::kCompositeField) {
       auto decrypted_fields_or = ExtractDecryptedFields(sub_keys, sub_results);
       if (!decrypted_fields_or.ok()) {

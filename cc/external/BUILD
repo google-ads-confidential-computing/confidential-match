@@ -17,6 +17,11 @@ package(
 )
 
 alias(
+    name = "absl_base",
+    actual = "@com_google_absl//absl/base",
+)
+
+alias(
     name = "absl_base_core_headers",
     actual = "@com_google_absl//absl/base:core_headers",
 )

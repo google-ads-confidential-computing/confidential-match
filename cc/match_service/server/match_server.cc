@@ -346,6 +346,17 @@ absl::Status StopScpService(ServiceInterface& service,
     options.encryption_key_prefetch_config_map[config.key_namespace()] = config;
   }
 
+  options.encryption_key_enable_auto_refresh =
+      proto.encryption_key_enable_auto_refresh();
+  options.encryption_key_enable_incremental_prefetch =
+      proto.encryption_key_enable_incremental_prefetch();
+  if (proto.has_encryption_key_incremental_prefetch_time_duration()) {
+    options.encryption_key_incremental_prefetch_time_duration =
+        std::chrono::seconds(
+            proto.encryption_key_incremental_prefetch_time_duration()
+                .seconds());
+  }
+
   return options;
 }
 

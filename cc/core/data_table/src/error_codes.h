@@ -38,6 +38,11 @@ DEFINE_ERROR_CODE(DATA_TABLE_INVALID_KEY_SIZE, DATA_TABLE, 0x0003,
                   google::scp::core::errors::HttpStatusCode::NOT_FOUND)
 
 DEFINE_ERROR_CODE(
+    DATA_TABLE_VALUE_SIZE_EXCEEDED, DATA_TABLE, 0x0004,
+    "The serialized data value size exceeds the maximum arena payload limit.",
+    google::scp::core::errors::HttpStatusCode::BAD_REQUEST)
+
+DEFINE_ERROR_CODE(
     VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS, DATA_TABLE, 0x0101,
     "The versioned data table cannot be modified unless an "
     "update is in progress.",

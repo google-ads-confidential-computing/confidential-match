@@ -17,8 +17,8 @@
 #ifndef CC_CORE_DATA_TABLE_SRC_INTERNAL_MARKED_DATA_TABLE_STORAGE_H_
 #define CC_CORE_DATA_TABLE_SRC_INTERNAL_MARKED_DATA_TABLE_STORAGE_H_
 
-#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -26,9 +26,14 @@
 #include <vector>
 
 #include "absl/base/attributes.h"
+#include "absl/base/thread_annotations.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/hash/hash.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
+#include "cc/core/data_table/src/data_table_storage_mode.h"
+#include "cc/core/data_table/src/internal/entry_arena.h"
 #include "cc/public/core/interface/execution_result.h"
 #include "oneapi/tbb/concurrent_hash_map.h"
 #include "protos/core/data_value.pb.h"
@@ -39,14 +44,19 @@ namespace google::confidential_match {
 // The required string size of the key (after base-64 decoding).
 inline constexpr size_t kMarkedDataTableKeyLength = 32;
 
-// Sentinel version ID indicating that a key's PackedDataValueGroup contains
-// records from multiple dataset versions (only populated by deprecated
-// single-row Insert()).
-inline constexpr uint32_t kMixedVersionId =
-    std::numeric_limits<uint32_t>::max();
+// Number of independent cache-line-aligned shards (2^12 = 4096).
+inline constexpr size_t kNumMarkedDataTableShards = 4096;
+
+// Sentinel version ID in `ArenaIndexEntry::version_id` and
+// `PackedValueBuffer::version_id` indicating that a key's
+// `PackedDataValueGroup` stores per-record version IDs in
+// `PackedDataValueGroup::record_version_ids` (only populated by deprecated
+// single-row Insert() or multi-version DataValueInternal Replace()).
+inline constexpr uint8_t kMixedVersionId = std::numeric_limits<uint8_t>::max();
 
 // Compact 16-byte buffer storing serialized PackedDataValueGroup bytes and
-// the snapshot version ID for a single key.
+// the snapshot version ID for a single key (used when OneTBB packed storage is
+// enabled and sharded arena storage is disabled).
 struct PackedValueBuffer {
   std::unique_ptr<char[]> data;  // serialized PackedDataValueGroup
   uint32_t size = 0;
@@ -56,18 +66,23 @@ struct PackedValueBuffer {
 static_assert(sizeof(PackedValueBuffer) == 16);
 
 /**
- * @brief A concurrent-safe multimap used to store and retrieve match data.
+ * @brief A concurrent-safe sharded hash table used to store and retrieve match
+ * data.
  *
- * This is used to replace previous data tables with new datasets while keeping
- * memory usage under control and allowing lookups to be served concurrently.
+ * Partitions keys across 4096 cache-line-aligned shards, each containing an
+ * `absl::flat_hash_set<ArenaIndexEntry, ArenaKeyHash, ArenaKeyEq>` and an
+ * `EntryArena` with slabs growing from 4 KiB up to 128 KiB (and trimmed to
+ * exact byte sizes on compaction).
  *
- * This is achieved by marking new and existing records in a new data export
- * with a version identifier, and then running a cleanup pass to remove all
- * records not marked with that version identifier.
+ * During dataset refresh (`FinalizeUpdate()`), dead entries and overwritten
+ * slab space are reclaimed one shard at a time via
+ * `RemoveUnmatchedVersionsAndCompact()`, bounding transient compaction memory
+ * overhead to a single shard (< 25 MB).
  */
 class MarkedDataTableStorage {
   // Defines hashing and comparison operations for a character array key.
-  // This is used by the underlying concurrent hash map.
+  // This is used by the underlying OneTBB concurrent hash map when sharded
+  // arena storage is disabled.
   struct CharArrayHashCompare {
     static size_t hash(
         const std::array<char, kMarkedDataTableKeyLength>& char_array) {
@@ -83,9 +98,6 @@ class MarkedDataTableStorage {
     }
   };
 
-  // The underlying concurrent hash map used to store match data.
-  // Uses a fixed size character array as the key and a 16-byte
-  // PackedValueBuffer as the value to reduce memory usage.
   using MarkedDataTableImpl = oneapi::tbb::concurrent_hash_map<
       std::array<char, kMarkedDataTableKeyLength>, PackedValueBuffer,
       CharArrayHashCompare>;
@@ -94,26 +106,17 @@ class MarkedDataTableStorage {
       CharArrayHashCompare>;
 
  public:
-  MarkedDataTableStorage()
-      : enable_packed_storage_(true),
-        concurrent_map_(),
-        legacy_concurrent_map_() {}
+  using KeyArray = std::array<char, kMarkedDataTableKeyLength>;
 
-  /** @brief Constructs a table with the provided number of hash buckets. */
-  explicit MarkedDataTableStorage(uint64_t bucket_count,
-                                  bool enable_packed_storage = true)
-      : enable_packed_storage_(enable_packed_storage),
-        concurrent_map_(enable_packed_storage && bucket_count > 0
-                            ? MarkedDataTableImpl(bucket_count)
-                            : MarkedDataTableImpl()),
-        legacy_concurrent_map_(!enable_packed_storage && bucket_count > 0
-                                   ? LegacyMarkedDataTableImpl(bucket_count)
-                                   : LegacyMarkedDataTableImpl()) {}
+  MarkedDataTableStorage();
 
-  /** @brief Returns true if PackedValueBuffer storage is enabled. */
-  bool IsPackedStorageEnabled() const noexcept {
-    return enable_packed_storage_;
-  }
+  /** @brief Constructs a table pre-reserving `expected_entry_count` entries. */
+  explicit MarkedDataTableStorage(
+      uint64_t expected_entry_count,
+      DataTableStorageMode storage_mode = DataTableStorageMode::kPackedTbb);
+
+  /** @brief Returns the active storage backend mode. */
+  DataTableStorageMode storage_mode() const noexcept { return storage_mode_; }
 
   /**
    * @brief Inserts a data value into the data table.
@@ -137,7 +140,7 @@ class MarkedDataTableStorage {
    *
    * @param key the key associated with the data value (eg. SHA-256 hash)
    * @param data_values the data values to replace with
-   * @param version_id the version identifier for the dataset update
+   * @param version_id the snapshot version ID for the dataset update
    * @return ExecutionResult the result of the operation
    */
   scp::core::ExecutionResult Replace(absl::string_view key,
@@ -182,7 +185,7 @@ class MarkedDataTableStorage {
       std::vector<DataValueInternal>& out) const noexcept;
 
   /**
-   * @brief Erases all data values for the key whose value does not
+   * @brief Erases all data values for the key whose version does not
    * match the provided version.
    *
    * Returns a failure result if the key does not exist in the table.
@@ -194,6 +197,17 @@ class MarkedDataTableStorage {
    */
   scp::core::ExecutionResult EraseUnmatchedVersions(
       absl::string_view key, uint32_t version_id_to_keep) noexcept;
+
+  /**
+   * @brief Sweeps all 4096 shards one by one, erasing entries whose version ID
+   * does not match `version_id_to_keep` and compacting each shard's EntryArena
+   * to reclaim dead slab space.
+   *
+   * @param version_id_to_keep the version id for data records to keep
+   * @return the number of outdated keys removed across all shards
+   */
+  uint64_t RemoveUnmatchedVersionsAndCompact(
+      uint32_t version_id_to_keep) noexcept;
 
   /**
    * @brief Erases all data values for the key.
@@ -220,32 +234,92 @@ class MarkedDataTableStorage {
   scp::core::ExecutionResult Erase(
       absl::string_view key, const DataValue& data_value_to_erase) noexcept;
 
+  /** @brief Returns the total number of keys currently stored across shards. */
+  size_t TotalEntryCount() const noexcept;
+
+  /** @brief Returns total live entry bytes across all shard arenas. */
+  size_t TotalLiveArenaBytes() const noexcept;
+
   /**
-   * @brief Provides an iterator to the first element in the underlying
-   * hash map.
-   *
-   * Iteration is not concurrent-safe, and is only guaranteed to be safe if
-   * iterating when no updates are performed.
+   * @brief Returns total allocated slab capacity in bytes across all shard
+   * arenas (slabs grow from 4 KiB up to 128 KiB and trim to exact byte sizes on
+   * compaction).
    */
+  size_t TotalAllocatedArenaSlabBytes() const noexcept;
+
+  /**
+   * @brief Returns total hash index slot capacity across all shards (0 when not
+   * in `DataTableStorageMode::kShardedArena`).
+   */
+  size_t TotalIndexCapacity() const noexcept;
+
+  /**
+   * @brief Computes the shard index (0..4095) for a 32-byte key using a seed
+   * orthogonal to `ArenaKeyHash`.
+   */
+  static size_t GetShardIndex(absl::string_view key) noexcept;
+
   MarkedDataTableImpl::iterator Begin() noexcept;
-
-  /**
-   * @brief Provides an iterator to the element past the end of the underlying
-   * hash map.
-   *
-   * Iteration is not concurrent-safe, and is only guaranteed to be safe if
-   * iterating when no updates are performed.
-   */
   MarkedDataTableImpl::iterator End() noexcept;
-
   LegacyMarkedDataTableImpl::iterator LegacyBegin() noexcept;
   LegacyMarkedDataTableImpl::iterator LegacyEnd() noexcept;
 
  private:
-  bool enable_packed_storage_ = true;
-  // Table used to store match data when enable_packed_storage_ is true.
+  struct ArenaKeyHash {
+    using is_transparent = void;
+    const EntryArena* arena;
+
+    size_t operator()(absl::string_view key) const noexcept {
+      return absl::Hash<absl::string_view>{}(key);
+    }
+
+    size_t operator()(const ArenaIndexEntry& entry) const noexcept {
+      return absl::Hash<absl::string_view>{}(
+          arena->GetKeySlice(entry.encoded_offset));
+    }
+  };
+
+  struct ArenaKeyEq {
+    using is_transparent = void;
+    const EntryArena* arena;
+
+    bool operator()(const ArenaIndexEntry& lhs,
+                    const ArenaIndexEntry& rhs) const noexcept {
+      return arena->GetKeySlice(lhs.encoded_offset) ==
+             arena->GetKeySlice(rhs.encoded_offset);
+    }
+
+    bool operator()(const ArenaIndexEntry& lhs,
+                    absl::string_view rhs) const noexcept {
+      return arena->GetKeySlice(lhs.encoded_offset) == rhs;
+    }
+
+    bool operator()(absl::string_view lhs,
+                    const ArenaIndexEntry& rhs) const noexcept {
+      return lhs == arena->GetKeySlice(rhs.encoded_offset);
+    }
+  };
+
+  struct alignas(64) Shard {
+    mutable absl::Mutex mutex;
+    EntryArena arena ABSL_GUARDED_BY(mutex);
+    absl::flat_hash_set<ArenaIndexEntry, ArenaKeyHash, ArenaKeyEq> index
+        ABSL_GUARDED_BY(mutex){0, ArenaKeyHash{&arena}, ArenaKeyEq{&arena}};
+  };
+
+  using ShardIndexIterator =
+      absl::flat_hash_set<ArenaIndexEntry, ArenaKeyHash, ArenaKeyEq>::iterator;
+
+  static scp::core::ExecutionResult UpsertShardEntry(
+      Shard& shard, ShardIndexIterator it, absl::string_view key,
+      absl::string_view serialized, uint8_t version_id) noexcept
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(shard.mutex);
+
+  DataTableStorageMode storage_mode_ = DataTableStorageMode::kPackedTbb;
+  std::unique_ptr<Shard[]> shards_;
+  // Table used to store match data when storage_mode_ == kPackedTbb.
   MarkedDataTableImpl concurrent_map_;
-  // Table used to store match data when enable_packed_storage_ is false.
+  // Table used to store match data when storage_mode_ == kLegacyVector.
   LegacyMarkedDataTableImpl legacy_concurrent_map_;
 };
 

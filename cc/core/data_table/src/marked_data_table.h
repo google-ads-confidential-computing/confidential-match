@@ -29,9 +29,9 @@
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
-#include "cc/public/core/interface/execution_result.h"
-
+#include "cc/core/data_table/src/data_table_storage_mode.h"
 #include "cc/core/data_table/src/internal/marked_data_table_storage.h"
+#include "cc/public/core/interface/execution_result.h"
 #include "protos/core/data_value.pb.h"
 #include "protos/core/data_value_internal.pb.h"
 
@@ -59,9 +59,14 @@ class MarkedDataTable {
  public:
   MarkedDataTable();
 
-  /** @brief Constructs a table with the provided number of hash buckets. */
-  explicit MarkedDataTable(uint64_t bucket_count,
-                           bool enable_packed_storage = true);
+  /**
+   * @brief Constructs a table pre-reserving `expected_entry_count` entries (or
+   * initial hash buckets when OneTBB storage is used) with the specified
+   * `storage_mode`.
+   */
+  explicit MarkedDataTable(
+      uint64_t expected_entry_count,
+      DataTableStorageMode storage_mode = DataTableStorageMode::kPackedTbb);
 
   /**
    * @brief Finds all data values for the provided key.
@@ -205,11 +210,11 @@ class MarkedDataTable {
 
   /**
    * @brief Helper to remove all table entries whose version ID doesn't match
-   * that of the provided dataset.
+   * that of the provided dataset and compact each shard's EntryArena.
    *
    * @param dataset_id_to_keep the dataset ID for the data that won't be deleted
    *
-   * @return a count of the number of keys processed
+   * @return a count of the number of keys removed
    */
   uint64_t RemoveUnmatchedDataEntries(
       absl::string_view dataset_id_to_keep) noexcept;
@@ -231,8 +236,6 @@ class MarkedDataTable {
    *
    * @param dataset_id_to_keep the dataset ID whose version ID mapping will not
    * be removed
-   *
-   * @return the version ID associated with the dataset ID
    */
   void ClearAllVersionDatasetIdMappingsExcept(
       absl::string_view dataset_id_to_keep) noexcept;
@@ -266,4 +269,4 @@ class MarkedDataTable {
 
 }  // namespace google::confidential_match
 
-#endif  // CC_CORE_DATA_TABLE_SRC_INTERNAL_MARKED_DATA_TABLE_H_
+#endif  // CC_CORE_DATA_TABLE_SRC_MARKED_DATA_TABLE_H_

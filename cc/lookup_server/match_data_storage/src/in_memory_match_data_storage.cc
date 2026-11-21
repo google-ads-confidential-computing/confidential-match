@@ -171,6 +171,13 @@ ExecutionResult InMemoryMatchDataStorage::Insert(
   if (result == FailureExecutionResult(DATA_TABLE_ENTRY_ALREADY_EXISTS)) {
     // Duplicate entries may be added while the table is being loaded, ignore
     return SuccessExecutionResult();
+  } else if (result == FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)) {
+    SCP_WARNING(
+        kComponentName, kZeroUuid,
+        absl::StrFormat("Skipping row exceeding maximum arena value size. "
+                        "Key: %s",
+                        row.key()));
+    return SuccessExecutionResult();
   } else if (result == FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE)) {
     SCP_ERROR(kComponentName, kZeroUuid, result,
               absl::StrFormat("Error inserting row to in-memory storage table "
@@ -212,7 +219,14 @@ ExecutionResult InMemoryMatchDataStorage::Replace(
   }
   ExecutionResult result = data_table_.Replace(raw_key, data_values);
 
-  if (result == FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE)) {
+  if (result == FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)) {
+    SCP_WARNING(
+        kComponentName, kZeroUuid,
+        absl::StrFormat("Skipping key exceeding maximum arena value size "
+                        "(rows: %d). Key: %s",
+                        rows.size(), key));
+    return SuccessExecutionResult();
+  } else if (result == FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE)) {
     SCP_ERROR(
         kComponentName, kZeroUuid, result,
         absl::StrFormat("Error replacing row within in-memory storage table "

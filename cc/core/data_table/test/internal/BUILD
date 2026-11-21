@@ -27,8 +27,13 @@ cc_test(
     copts = [
         "-std=c++17",
     ],
+    malloc = "@jemalloc//:libjemalloc_static",
     deps = [
+        "//cc/core/data_table/src:data_table_storage_mode",
         "//cc/core/data_table/src/internal:data_table_internal_lib",
+        "//cc/external:absl_flat_hash_set",
+        "//cc/external:absl_span",
+        "//cc/external:absl_str_format",
         "//cc/external:google_gtest_main",
         "//cc/external:scp_core_execution_result_matchers",
         "//cc/external:scp_core_test_utils",

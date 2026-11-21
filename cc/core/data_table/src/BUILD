@@ -17,6 +17,14 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 package(default_visibility = ["//cc:__subpackages__"])
 
 cc_library(
+    name = "data_table_storage_mode",
+    hdrs = ["data_table_storage_mode.h"],
+    copts = [
+        "-std=c++17",
+    ],
+)
+
+cc_library(
     name = "marked_data_table_lib",
     srcs = ["marked_data_table.cc"],
     hdrs = ["marked_data_table.h"],
@@ -24,6 +32,7 @@ cc_library(
         "-std=c++17",
     ],
     deps = [
+        ":data_table_storage_mode",
         "//cc/core/data_table/src/internal:data_table_internal_lib",
         "//cc/external:absl_base_core_headers",
         "//cc/external:absl_check",

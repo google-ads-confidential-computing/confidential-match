@@ -17,14 +17,14 @@
 #include <string>
 #include <vector>
 
+#include "cc/core/data_table/src/data_table_storage_mode.h"
+#include "cc/core/data_table/src/error_codes.h"
 #include "cc/core/test/utils/proto_test_utils.h"
 #include "cc/public/core/test/interface/execution_result_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "public/core/interface/execution_result.h"
-
-#include "cc/core/data_table/src/error_codes.h"
 #include "protos/core/data_value.pb.h"
+#include "public/core/interface/execution_result.h"
 
 namespace google::confidential_match {
 namespace {
@@ -46,21 +46,26 @@ constexpr absl::string_view kDatasetId = "dataset-id";
 constexpr absl::string_view kDatasetId2 = "dataset-id-2";
 constexpr absl::string_view kHash = "example-hash-string-of-length-32";
 constexpr absl::string_view kHash2 = "another-hash-string-of-length-32";
+constexpr absl::string_view kHash3 = "a-third-hash-string-of-length-32";
 constexpr absl::string_view kEncryptedGaiaIdKey = "encrypted_gaia_id";
 constexpr absl::string_view kEncryptedGaiaId = "1";
 constexpr absl::string_view kEncryptedGaiaId2 = "2";
 
-class MarkedDataTableTest : public testing::Test,
-                            public testing::WithParamInterface<bool> {
+class MarkedDataTableTest
+    : public testing::Test,
+      public testing::WithParamInterface<DataTableStorageMode> {
  protected:
   MarkedDataTableTest()
-      : data_table_(/*bucket_count=*/0, /*enable_packed_storage=*/GetParam()) {}
+      : data_table_(/*expected_entry_count=*/0,
+                    /*storage_mode=*/GetParam()) {}
 
   MarkedDataTable data_table_;
 };
 
 INSTANTIATE_TEST_SUITE_P(MarkedDataTableTests, MarkedDataTableTest,
-                         testing::Bool());
+                         testing::Values(DataTableStorageMode::kLegacyVector,
+                                         DataTableStorageMode::kPackedTbb,
+                                         DataTableStorageMode::kShardedArena));
 
 TEST_P(MarkedDataTableTest, InsertSingleReturnsSuccess) {
   DataValue data_value;
@@ -792,6 +797,66 @@ TEST_P(MarkedDataTableTest,
   std::vector<DataValue> out2;
   EXPECT_THAT(
       data_table_.Find(kHash2, out2),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+}
+
+TEST_P(MarkedDataTableTest,
+       MoreThan255CanceledUpdatesReclaimVersionIdsAndSucceed) {
+  DataValue data_value;
+  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
+  data_value.mutable_associated_data(0)->set_bytes_value(
+      std::string(kEncryptedGaiaId));
+  DataValue data_value2;
+  *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
+  data_value2.mutable_associated_data(0)->set_bytes_value(
+      std::string(kEncryptedGaiaId2));
+
+  // Commit an initial dataset on kHash (version 1). Then cancel 254 updates
+  // with distinct dataset IDs (versions 0 and 2..254). Write kHash3 only
+  // during the first canceled update (version 0) and leave it untouched during
+  // the remaining cancellations. When the next update starts at version 255
+  // (kMixedVersionId), version IDs are reclaimed and version 0 is reused by
+  // "final-dataset"; verifying kHash3 is gone proves RemoveUnmatchedDataEntries
+  // purged stale canceled data during reclamation so it cannot be resurrected.
+  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
+  EXPECT_SUCCESS(data_table_.FinalizeUpdate());
+
+  for (int i = 1; i <= 254; ++i) {
+    EXPECT_SUCCESS(
+        data_table_.StartUpdate("canceled-dataset-" + std::to_string(i)));
+    if (i == 1) {
+      EXPECT_SUCCESS(data_table_.Replace(kHash3, {data_value}));
+    } else {
+      EXPECT_SUCCESS(data_table_.Replace(kHash2, {data_value}));
+    }
+    EXPECT_SUCCESS(data_table_.CancelUpdate());
+  }
+
+  // Starting "final-dataset" triggers reclamation and reuses version 0.
+  EXPECT_SUCCESS(data_table_.StartUpdate("final-dataset"));
+
+  // Active dataset on kHash remains intact across version-ID reclamation.
+  std::vector<DataValue> active_out;
+  EXPECT_SUCCESS(data_table_.Find(kHash, active_out));
+  EXPECT_THAT(active_out, ElementsAre(EqualsProto(data_value)));
+
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value2}));
+  EXPECT_SUCCESS(data_table_.FinalizeUpdate());
+  EXPECT_EQ(data_table_.GetDatasetId(), "final-dataset");
+
+  std::vector<DataValue> out;
+  EXPECT_SUCCESS(data_table_.Find(kHash, out));
+  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value2)));
+
+  std::vector<DataValue> out2;
+  EXPECT_THAT(
+      data_table_.Find(kHash2, out2),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+
+  std::vector<DataValue> out3;
+  EXPECT_THAT(
+      data_table_.Find(kHash3, out3),
       ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
 }
 

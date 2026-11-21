@@ -99,12 +99,16 @@ inline constexpr char kJwtAllowedEmails[] = "jwt_allowed_emails";
 inline constexpr char kJwtAllowedSubjects[] = "jwt_allowed_subjects";
 // The amount of time to wait between data refreshes, in minutes.
 inline constexpr char kDataRefreshIntervalMins[] = "data_refresh_interval_mins";
-// Optional configuration key for the hash bucket count to use for storage.
-// This determines the initial size of the OneTBB hash map, and is
-// recommended to be set at map construction time for optimal performance.
+// Optional configuration key for the expected entry / hash bucket count to use
+// for storage. Pre-reserves expected entries across shards when sharded arena
+// storage is enabled, or sets the initial size of the OneTBB hash map.
 inline constexpr char kStorageHashBucketCount[] = "storage_hash_bucket_count";
 // Configuration key for whether to enable packed storage in the data table.
 inline constexpr char kEnablePackedStorage[] = "enable_packed_storage";
+// Configuration key for whether to enable sharded arena storage in the data
+// table (supersedes enable_packed_storage when enabled).
+inline constexpr char kEnableShardedArenaStorage[] =
+    "enable_sharded_arena_storage";
 // The maximum number of files to stream concurrently when loading match data.
 inline constexpr char kMaxConcurrentStreamedFileReads[] =
     "max_concurrent_streamed_file_reads";

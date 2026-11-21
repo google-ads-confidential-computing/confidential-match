@@ -64,12 +64,6 @@ single_version_override(
     patch_strip = 1,
     patches = ["//build_defs/cc/shared:curl_visibility.patch"],
 )
-
-single_version_override(
-    module_name = "google_cloud_cpp",
-    patch_strip = 1,
-    patches = ["//build_defs/cc/shared:google_cloud_cpp_visibility.patch"],
-)
 #### SCP Patches end
 
 archive_override(

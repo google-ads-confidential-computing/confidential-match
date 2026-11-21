@@ -15,8 +15,10 @@
 #include "cc/lookup_server/match_data_storage/src/in_memory_match_data_storage.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
+#include "cc/core/data_table/src/data_table_storage_mode.h"
 #include "cc/core/interface/type_def.h"
 #include "cc/core/test/utils/proto_test_utils.h"
 #include "cc/lookup_server/match_data_storage/mock/fake_match_data_storage.h"
@@ -56,12 +58,14 @@ constexpr absl::string_view kHashKey2 =
 constexpr absl::string_view kHashKeyInvalidLength = "dGVzdA==";
 constexpr absl::string_view kValidShardingSchemeType = "jch";
 
-class InMemoryMatchDataStorageTest : public testing::Test,
-                                     public testing::WithParamInterface<bool> {
+class InMemoryMatchDataStorageTest
+    : public testing::Test,
+      public testing::WithParamInterface<DataTableStorageMode> {
  protected:
   InMemoryMatchDataStorageTest() {
     match_data_storage_ = std::make_unique<InMemoryMatchDataStorage>(
-        /*bucket_count=*/0, /*enable_packed_storage=*/GetParam());
+        /*expected_entry_count=*/0,
+        /*storage_mode=*/GetParam());
   }
 
   void SetUp() override { EXPECT_SUCCESS(match_data_storage_->Init()); }
@@ -70,11 +74,15 @@ class InMemoryMatchDataStorageTest : public testing::Test,
 };
 
 INSTANTIATE_TEST_SUITE_P(InMemoryMatchDataStorageTests,
-                         InMemoryMatchDataStorageTest, testing::Bool());
+                         InMemoryMatchDataStorageTest,
+                         testing::Values(DataTableStorageMode::kLegacyVector,
+                                         DataTableStorageMode::kPackedTbb,
+                                         DataTableStorageMode::kShardedArena));
 
 TEST_P(InMemoryMatchDataStorageTest, StartStop) {
   InMemoryMatchDataStorage match_data_storage(
-      /*bucket_count=*/0, /*enable_packed_storage=*/GetParam());
+      /*expected_entry_count=*/0,
+      /*storage_mode=*/GetParam());
   EXPECT_SUCCESS(match_data_storage.Init());
   EXPECT_SUCCESS(match_data_storage.Run());
   EXPECT_SUCCESS(match_data_storage.Stop());
@@ -460,6 +468,104 @@ TEST_P(InMemoryMatchDataStorageTest,
   ExecutionResult result = match_data_storage_->FinalizeUpdate();
   EXPECT_THAT(result, ResultIs(FailureExecutionResult(
                           SCHEME_VALIDATOR_PENDING_SCHEME_NOT_SET)));
+}
+
+TEST_P(InMemoryMatchDataStorageTest,
+       ReplaceWithOversizedValueSkipsEntryAndReturnsSuccess) {
+  MatchDataRow valid_row;
+  *valid_row.mutable_key() = kHashKey;
+  *valid_row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  valid_row.mutable_associated_data(0)->set_bytes_value("valid_gaia");
+
+  MatchDataRow oversized_row;
+  *oversized_row.mutable_key() = kHashKey;
+  *oversized_row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  oversized_row.mutable_associated_data(0)->set_bytes_value(
+      std::string(66000, 'X'));
+
+  DataExportInfo dataset_1;
+  dataset_1.set_data_export_id("dataset_id_1");
+  *dataset_1.mutable_sharding_scheme()->mutable_type() =
+      kValidShardingSchemeType;
+  dataset_1.mutable_sharding_scheme()->set_num_shards(1);
+  EXPECT_SUCCESS(match_data_storage_->StartUpdate(dataset_1));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey, {valid_row}));
+  EXPECT_SUCCESS(match_data_storage_->FinalizeUpdate());
+
+  // On a canceled refresh, skipping an oversized replacement must keep the
+  // previous dataset's live entry intact both mid-stream and after cancel.
+  DataExportInfo dataset_2;
+  dataset_2.set_data_export_id("dataset_id_2");
+  *dataset_2.mutable_sharding_scheme()->mutable_type() =
+      kValidShardingSchemeType;
+  dataset_2.mutable_sharding_scheme()->set_num_shards(1);
+  EXPECT_SUCCESS(match_data_storage_->StartUpdate(dataset_2));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey, {oversized_row}));
+
+  ExecutionResultOr<std::vector<MatchDataRow>> during_refresh =
+      match_data_storage_->Get(kHashKey);
+  EXPECT_SUCCESS(during_refresh);
+  if (GetParam() == DataTableStorageMode::kShardedArena) {
+    EXPECT_THAT(*during_refresh, ElementsAre(EqualsProto(valid_row)));
+  } else {
+    EXPECT_THAT(*during_refresh, ElementsAre(EqualsProto(oversized_row)));
+  }
+
+  EXPECT_SUCCESS(match_data_storage_->CancelUpdate());
+  ExecutionResultOr<std::vector<MatchDataRow>> after_cancel =
+      match_data_storage_->Get(kHashKey);
+  EXPECT_SUCCESS(after_cancel);
+  if (GetParam() == DataTableStorageMode::kShardedArena) {
+    EXPECT_THAT(*after_cancel, ElementsAre(EqualsProto(valid_row)));
+  } else {
+    EXPECT_THAT(*after_cancel, ElementsAre(EqualsProto(oversized_row)));
+  }
+
+  // On a finalized refresh, the previous dataset's entry is evicted because its
+  // version ID does not match the newly finalized dataset.
+  DataExportInfo dataset_3;
+  dataset_3.set_data_export_id("dataset_id_3");
+  *dataset_3.mutable_sharding_scheme()->mutable_type() =
+      kValidShardingSchemeType;
+  dataset_3.mutable_sharding_scheme()->set_num_shards(1);
+  EXPECT_SUCCESS(match_data_storage_->StartUpdate(dataset_3));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey, {oversized_row}));
+  EXPECT_SUCCESS(match_data_storage_->FinalizeUpdate());
+
+  ExecutionResultOr<std::vector<MatchDataRow>> after_finalize =
+      match_data_storage_->Get(kHashKey);
+  EXPECT_SUCCESS(after_finalize);
+  if (GetParam() == DataTableStorageMode::kShardedArena) {
+    EXPECT_THAT(*after_finalize, IsEmpty());
+  } else {
+    EXPECT_THAT(*after_finalize, ElementsAre(EqualsProto(oversized_row)));
+  }
+}
+
+TEST_P(InMemoryMatchDataStorageTest,
+       InsertWithOversizedValueSkipsEntryAndReturnsSuccess) {
+  MatchDataRow oversized_row;
+  *oversized_row.mutable_key() = kHashKey;
+  *oversized_row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  oversized_row.mutable_associated_data(0)->set_bytes_value(
+      std::string(66000, 'X'));
+
+  DataExportInfo data_export_info;
+  data_export_info.set_data_export_id("dataset_id");
+  *data_export_info.mutable_sharding_scheme()->mutable_type() =
+      kValidShardingSchemeType;
+  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
+  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
+
+  EXPECT_SUCCESS(match_data_storage_->Insert(oversized_row));
+  ExecutionResultOr<std::vector<MatchDataRow>> get_result_or =
+      match_data_storage_->Get(kHashKey);
+  EXPECT_SUCCESS(get_result_or);
+  if (GetParam() == DataTableStorageMode::kShardedArena) {
+    EXPECT_THAT(*get_result_or, IsEmpty());
+  } else {
+    EXPECT_THAT(*get_result_or, ElementsAre(EqualsProto(oversized_row)));
+  }
 }
 
 }  // namespace google::confidential_match::lookup_server
