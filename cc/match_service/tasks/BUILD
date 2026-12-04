@@ -80,7 +80,6 @@ cc_library(
     deps = [
         ":associated_data_collector",
         ":match_task_interface",
-        ":normalization_utils",
         "//cc/common/proto_utils",
         "//cc/core/async",
         "//cc/core/error:status_macros",
@@ -89,6 +88,7 @@ cc_library(
         "//cc/external:absl_status",
         "//cc/external:absl_strings",
         "//cc/match_service/converters:lookup_associated_data_converter",
+        "//cc/match_service/data_normalizer:hashed_pii_normalization_utils",
         "//cc/match_service/error",
         "//cc/match_service/lookup_service_client:lookup_service_client_interface",
         "//cc/match_service/validators:match_key_encoding_validator",
@@ -120,36 +120,17 @@ cc_test(
 )
 
 cc_library(
-    name = "normalization_utils",
-    srcs = ["normalization_utils.cc"],
-    hdrs = ["normalization_utils.h"],
-    deps = [
-        "//cc/external:absl_strings",
-    ],
-)
-
-cc_test(
-    name = "normalization_utils_test",
-    srcs = ["normalization_utils_test.cc"],
-    deps = [
-        ":normalization_utils",
-        "//cc/external:absl_status",
-        "//cc/external:google_gtest_main",
-    ],
-)
-
-cc_library(
     name = "kms_encrypted_match_task",
     srcs = ["kms_encrypted_match_task.cc"],
     hdrs = ["kms_encrypted_match_task.h"],
     deps = [
         ":associated_data_collector",
         ":match_task_interface",
-        ":normalization_utils",
         "//cc/core/async",
         "//cc/core/error:status_macros",
         "//cc/core/hash:hasher_interface",
         "//cc/external:absl_bind_front",
+        "//cc/external:absl_flat_hash_map",
         "//cc/external:absl_status",
         "//cc/external:absl_strings",
         "//cc/external:scp_cpio_format_detection",
@@ -159,6 +140,7 @@ cc_library(
         "//cc/match_service/crypto_client:crypto_client_interface",
         "//cc/match_service/data_format_detectors:address_format_detector",
         "//cc/match_service/data_format_detectors:user_data_detector",
+        "//cc/match_service/data_normalizer:hashed_pii_normalization_utils",
         "//cc/match_service/data_normalizer:user_data_normalizer",
         "//cc/match_service/error",
         "//cc/match_service/lookup_service_client:lookup_service_client_interface",

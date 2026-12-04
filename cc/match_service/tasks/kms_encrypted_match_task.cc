@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/functional/bind_front.h"
 #include "absl/status/status.h"
 #include "absl/strings/ascii.h"
@@ -40,11 +41,11 @@
 #include "cc/match_service/crypto_client/crypto_key_interface.h"
 #include "cc/match_service/data_format_detectors/address_format_detector.h"
 #include "cc/match_service/data_format_detectors/user_data_detector.h"
+#include "cc/match_service/data_normalizer/hashed_pii_normalization_utils.h"
 #include "cc/match_service/data_normalizer/user_data_normalizer.h"
 #include "cc/match_service/error/error.h"
 #include "cc/match_service/metrics/metrics_util.h"
 #include "cc/match_service/tasks/associated_data_collector.h"
-#include "cc/match_service/tasks/normalization_utils.h"
 #include "cc/match_service/validators/match_key_encoding_validator.h"
 #include "cc/public/cpio/interface/metric_client/metric_client_interface.h"
 #include "cc/public/cpio/utils/data_normalization/format_detection/detector.h"
@@ -118,6 +119,11 @@ constexpr int kPartiallyEncryptedAddressParts = 2;
 // sub-fields (first name, last name, country code, and zip code) are encrypted
 // in this case.
 constexpr int kFullyEncryptedAddressParts = kAddressFieldSize;
+// Indices of the parts within a reconstructed address.
+constexpr size_t kAddressFirstNameIndex = 0;
+constexpr size_t kAddressLastNameIndex = 1;
+constexpr size_t kAddressCountryCodeIndex = 2;
+constexpr size_t kAddressZipCodeIndex = 3;
 
 // Converts an encrypted match key from the provided encoding to base-64.
 absl::StatusOr<std::string> ConvertToBase64(absl::string_view match_key,
@@ -271,13 +277,13 @@ absl::Status ToLookupDataRecord(const CompositeField& composite_field,
 absl::StatusOr<size_t> GetAddressFieldIndex(FieldType field_type) {
   switch (field_type) {
     case FieldType::FIELD_TYPE_FIRST_NAME:
-      return 0;
+      return kAddressFirstNameIndex;
     case FieldType::FIELD_TYPE_LAST_NAME:
-      return 1;
+      return kAddressLastNameIndex;
     case FieldType::FIELD_TYPE_COUNTRY_CODE:
-      return 2;
+      return kAddressCountryCodeIndex;
     case FieldType::FIELD_TYPE_ZIP_CODE:
-      return 3;
+      return kAddressZipCodeIndex;
     default:
       return Status(Error::INVALID_MATCH_KEY_FIELD,
                     "Field type is not supported for addresses.");
@@ -353,8 +359,9 @@ NormalizeCountryAndZipForAlreadyHashedAddress(
                    GetAddressFieldIndex(FieldType::FIELD_TYPE_ZIP_CODE));
 
   std::string raw_country = address_parts[co_idx];
-  address_parts[co_idx] = NormalizeCountryCode(raw_country);
-  address_parts[pc_idx] = NormalizeZipCode(address_parts[pc_idx], raw_country);
+  address_parts[co_idx] = NormalizeCountryCodeForHashedPii(raw_country);
+  address_parts[pc_idx] =
+      NormalizeZipCodeForHashedPii(address_parts[pc_idx], raw_country);
   return address_parts;
 }
 
@@ -849,6 +856,9 @@ absl::Status AddKeyToGroup(MatchKeyEncoding key_encoding, const MatchKey& key,
   MatchedKey* matched_key =
       match_response.mutable_matched_data_records(record_index)
           ->mutable_matched_keys(match_key_index);
+  if (HasFailedStatus(*matched_key)) {
+    return absl::OkStatus();
+  }
 
   if (key.field_info_case() == MatchKey::kField) {
     auto status = ValidateMatchKeyEncoding(key_encoding, key.field().value());
@@ -1019,6 +1029,29 @@ Metric CreateKeyFetchingErrorCountMetric(const MatchRequest& request,
   (*m.mutable_labels())[metrics::kBackendErrorLabel] =
       GetBackendErrorReasonString(status);
   return m;
+}
+
+// Returns whether the plaintext phone numbers of `request` are normalized with
+// a country code hint from a composite address in the same data record.
+bool UsesCountryCodeHints(const MatchRequest& request) {
+  const backend::MatchRequestOptions& options = request.match_request_options();
+  return options.enable_encrypted_plaintext_pii_auto_detection() &&
+         options.user_data_normalizer_options()
+             .phone_number_normalizer_options()
+             .use_country_code_hint();
+}
+
+// Adds to `hints` the country code hint of a successfully processed composite
+// address with `country_code` in data record `data_records_index`, unless the
+// data record already has one or `country_code` gives none.
+void AddCountryCodeHint(absl::string_view country_code, int data_records_index,
+                        absl::flat_hash_map<int, std::string>& hints) {
+  if (country_code.empty() || hints.contains(data_records_index)) {
+    return;
+  }
+  if (std::optional<std::string> hint = ToPhoneCountryCodeHint(country_code)) {
+    hints.emplace(data_records_index, *std::move(hint));
+  }
 }
 
 }  // namespace
@@ -1192,6 +1225,7 @@ KmsEncryptedMatchTask::DecryptKeysInGroup(
 
 absl::StatusOr<std::string> KmsEncryptedMatchTask::NormalizeAndHashSingleField(
     FieldType field_type, absl::string_view decrypted_value,
+    std::optional<absl::string_view> country_code_hint,
     const backend::UserDataNormalizerOptions& normalizer_options) const {
   if (field_type == FieldType::FIELD_TYPE_EMAIL) {
     return user_data_normalizer_.NormalizeAndHashEmail(decrypted_value,
@@ -1199,20 +1233,19 @@ absl::StatusOr<std::string> KmsEncryptedMatchTask::NormalizeAndHashSingleField(
   }
   if (field_type == FieldType::FIELD_TYPE_PHONE) {
     return user_data_normalizer_.NormalizeAndHashPhoneNumber(
-        decrypted_value, /*country_code_hint=*/std::nullopt,
-        normalizer_options);
+        decrypted_value, country_code_hint, normalizer_options);
   }
   return Status(
       Error::INVALID_MATCH_KEY_FIELD,
       "Expected email or phone field for single-field normalization.");
 }
 
-absl::Status KmsEncryptedMatchTask::ProcessSingleField(
+absl::StatusOr<KmsEncryptedMatchTask::KeyLookupResult>
+KmsEncryptedMatchTask::ProcessSingleField(
     const EncryptedMatchKey& key, absl::string_view decrypted_val,
-    const CryptoKeyInterface& crypto_key, MatchRequestContext& state,
-    backend::LookupServiceRequest& lookup_request) {
+    const CryptoKeyInterface& crypto_key, const MatchRequest& request,
+    std::optional<absl::string_view> country_code_hint) const {
   const KeyIndex& idx = key.key_index;
-  const MatchRequest& request = *state.match_context.request;
 
   // Build Lookup Record
   const MatchKey& original_key = request.data_records(idx.data_records_index)
@@ -1241,7 +1274,7 @@ absl::Status KmsEncryptedMatchTask::ProcessSingleField(
     ASSIGN_OR_RETURN(
         decrypted_value,
         NormalizeAndHashSingleField(
-            field_type, decrypted_val,
+            field_type, decrypted_val, country_code_hint,
             request.match_request_options().user_data_normalizer_options()));
     ASSIGN_OR_RETURN(encrypted_hash, EncryptHash(decrypted_value, crypto_key));
     base64_encrypted_value = encrypted_hash;
@@ -1249,27 +1282,24 @@ absl::Status KmsEncryptedMatchTask::ProcessSingleField(
     decrypted_value.assign(decrypted_val);
   }
 
-  LookupDataRecord lookup_record;
+  KeyLookupResult result;
   RETURN_IF_ERROR(ToLookupDataRecord(original_key.field(),
                                      base64_encrypted_value, decrypted_value,
-                                     lookup_record));
-  WriteMatchKeyIndexToMetadata(*lookup_record.mutable_metadata(),
+                                     result.lookup_record));
+  WriteMatchKeyIndexToMetadata(*result.lookup_record.mutable_metadata(),
                                idx.data_records_index, idx.match_keys_index);
 
-  // Store the decrypted value (or its hash, if it was normalized) for matching
-  state.decrypted_values[idx.data_records_index][idx.match_keys_index] = {
-      std::move(decrypted_value)};
-
-  lookup_request.add_data_records()->Swap(&lookup_record);
-  return absl::OkStatus();
+  // The decrypted value (or its hash, if it was normalized) for matching
+  result.decrypted_values.push_back(std::move(decrypted_value));
+  return result;
 }
 
-absl::Status KmsEncryptedMatchTask::ProcessCompositeField(
+absl::StatusOr<KmsEncryptedMatchTask::KeyLookupResult>
+KmsEncryptedMatchTask::ProcessCompositeField(
     absl::Span<const std::pair<backend::FieldType, absl::string_view>>
         decrypted_fields,
     const KeyIndex& key_index, const CryptoKeyInterface& crypto_key,
-    MatchRequestContext& state, backend::LookupServiceRequest& lookup_request) {
-  const MatchRequest& request = *state.match_context.request;
+    const MatchRequest& request) const {
   const CompositeField& composite_field =
       request.data_records(key_index.data_records_index)
           .match_keys(key_index.match_keys_index)
@@ -1291,9 +1321,7 @@ absl::Status KmsEncryptedMatchTask::ProcessCompositeField(
   // Save decrypted values to generate the decrypted match response later. An
   // address that was normalized is saved with its hashed names and normalized
   // country and zip code, so plaintext names are never returned.
-  std::vector<std::string>& decrypted_address =
-      state.decrypted_values[key_index.data_records_index]
-                            [key_index.match_keys_index];
+  KeyLookupResult result;
   std::vector<std::string> normalized_parts;
   if (are_names_in_plaintext) {
     // If the address is not detected as hashed (plaintext or unknown format),
@@ -1301,38 +1329,62 @@ absl::Status KmsEncryptedMatchTask::ProcessCompositeField(
     // normalized, not hashed since they are not hashed in the input.
     // Normalization is best-effort.
     ASSIGN_OR_RETURN(
-        decrypted_address,
+        result.decrypted_values,
         user_data_normalizer_.NormalizeAndHashCompositeAddress(
             decrypted_parts,
             request.match_request_options().user_data_normalizer_options()));
   } else {
     // When names are already hashed (or auto-detection is disabled), the
-    // match response (decrypted_address) keeps the decrypted parts as-is,
+    // match response (result.decrypted_values) keeps the decrypted parts as-is,
     // including unnormalized country and zip code.
-    decrypted_address = std::move(decrypted_parts);
+    result.decrypted_values = std::move(decrypted_parts);
     // Normalize country and zip code only for lookup.
     ASSIGN_OR_RETURN(
         normalized_parts,
-        NormalizeCountryAndZipForAlreadyHashedAddress(decrypted_address));
+        NormalizeCountryAndZipForAlreadyHashedAddress(result.decrypted_values));
   }
   HashedLookupKey lookup_key;
-  ASSIGN_OR_RETURN(lookup_key, PrepareAddressForLookup(
-                                   are_names_in_plaintext
-                                       ? absl::MakeConstSpan(decrypted_address)
-                                       : absl::MakeConstSpan(normalized_parts),
-                                   crypto_key, *sha256_hasher_));
+  ASSIGN_OR_RETURN(
+      lookup_key,
+      PrepareAddressForLookup(are_names_in_plaintext
+                                  ? absl::MakeConstSpan(result.decrypted_values)
+                                  : absl::MakeConstSpan(normalized_parts),
+                              crypto_key, *sha256_hasher_));
 
   // Construct LookupDataRecord with hashed and encrypted values
-  LookupDataRecord lookup_data_record;
   RETURN_IF_ERROR(ToLookupDataRecord(composite_field, lookup_key.hash,
                                      lookup_key.encrypted_hash,
-                                     lookup_data_record));
-  WriteMatchKeyIndexToMetadata(*lookup_data_record.mutable_metadata(),
+                                     result.lookup_record));
+  WriteMatchKeyIndexToMetadata(*result.lookup_record.mutable_metadata(),
                                key_index.data_records_index,
                                key_index.match_keys_index);
-  lookup_request.add_data_records()->Swap(&lookup_data_record);
 
-  return absl::OkStatus();
+  return result;
+}
+
+void KmsEncryptedMatchTask::ProcessDeferredPhones(
+    absl::Span<const DeferredPhone> deferred_phones,
+    const absl::flat_hash_map<int, std::string>& country_code_hints,
+    const CryptoKeyInterface& crypto_key, const MatchRequest& request,
+    backend::LookupServiceRequest& lookup_request,
+    std::vector<KeyOutcome>& outcomes) const {
+  for (const DeferredPhone& phone : deferred_phones) {
+    const KeyIndex& idx = phone.key->key_index;
+    std::optional<absl::string_view> hint;
+    if (auto it = country_code_hints.find(idx.data_records_index);
+        it != country_code_hints.end()) {
+      hint = it->second;
+    }
+    absl::StatusOr<KeyLookupResult> result = ProcessSingleField(
+        *phone.key, phone.decrypted_val, crypto_key, request, hint);
+    if (!result.ok()) {
+      outcomes.push_back({idx, ToErrorReason(result.status()), {}});
+    } else {
+      lookup_request.add_data_records()->Swap(&result->lookup_record);
+      outcomes.push_back(
+          {idx, std::nullopt, std::move(result->decrypted_values)});
+    }
+  }
 }
 
 absl::StatusOr<std::shared_ptr<LookupServiceRequest>>
@@ -1354,34 +1406,43 @@ KmsEncryptedMatchTask::CreateLookupRequest(
   std::vector<absl::StatusOr<std::string>> decrypted_strings_or =
       DecryptKeysInGroup(encrypted_match_keys_group, crypto_key);
 
-  // Acquire the lock since the MatchResponse may be updated for errors.
-  absl::ReleasableMutexLock lock(&state.mutex);
+  const MatchRequest& request = *state.match_context.request;
+  absl::Span<const EncryptedMatchKey> keys = encrypted_match_keys_group.keys;
 
-  // Iterate through keys and build request
+  // When country code hints are used, phone numbers are deferred until all
+  // keys of the group are processed, so that their data record's hint can come
+  // from any address in the group, including one after the phone number.
+  // Hints are only taken from addresses that were processed successfully, and
+  // are only used for phone numbers that are not detected as hashed. Deferring
+  // does not affect matching: lookup results are mapped back to match keys via
+  // the indices in their metadata, not by their order in the lookup request.
+  std::optional<absl::flat_hash_map<int, std::string>> country_code_hints;
+  std::vector<DeferredPhone> deferred_phones;
+  if (UsesCountryCodeHints(request)) {
+    country_code_hints.emplace();
+  }
+
+  std::vector<KeyOutcome> outcomes;
+  outcomes.reserve(keys.size());
+
+  // Iterate through keys and build request. This only reads the request
+  // (which is not modified during the match) and writes local state, so it
+  // runs without the lock, and the normalization, hashing and encryption of
+  // different KeyGroups can run concurrently.
   size_t i = 0;
-  while (i < encrypted_match_keys_group.keys.size()) {
-    const KeyIndex& key_index = encrypted_match_keys_group.keys[i].key_index;
+  while (i < keys.size()) {
+    const KeyIndex& key_index = keys[i].key_index;
     const MatchKey& original_key =
-        state.match_context.request->data_records(key_index.data_records_index)
+        request.data_records(key_index.data_records_index)
             .match_keys(key_index.match_keys_index);
-
-    MatchedKey* matched_key =
-        state.match_response
-            ->mutable_matched_data_records(key_index.data_records_index)
-            ->mutable_matched_keys(key_index.match_keys_index);
 
     const size_t subkey_count =
         original_key.field_info_case() == MatchKey::kCompositeField
-            ? CountSubkeysForMatchKey(encrypted_match_keys_group.keys, i)
+            ? CountSubkeysForMatchKey(keys, i)
             : 1;
     if (subkey_count < 1) {
       return Status(Error::INTERNAL_ERROR,
                     "Unexpected error: Match key has fewer than 1 subkeys.");
-    }
-
-    if (HasFailedStatus(*matched_key)) {
-      i += subkey_count;
-      continue;
     }
 
     // If the address does not have the correct number of subkeys, set the
@@ -1392,64 +1453,105 @@ KmsEncryptedMatchTask::CreateLookupRequest(
          subkey_count == kFullyEncryptedAddressParts);
     if (original_key.field_info_case() == MatchKey::kCompositeField &&
         !valid_subkey_count) {
-      SetMatchedKeyAsFailed(backend::ERROR_REASON_INVALID_MATCH_KEY_FIELD,
-                            *matched_key);
+      outcomes.push_back(
+          {key_index, backend::ERROR_REASON_INVALID_MATCH_KEY_FIELD, {}});
       i += subkey_count;
       continue;
     }
 
-    auto sub_keys = absl::MakeSpan(encrypted_match_keys_group.keys)
-                        .subspan(i, subkey_count);
+    auto sub_keys = keys.subspan(i, subkey_count);
     auto sub_results =
-        absl::MakeSpan(decrypted_strings_or).subspan(i, subkey_count);
+        absl::MakeConstSpan(decrypted_strings_or).subspan(i, subkey_count);
 
     // Check decryption status for all subkeys in this MatchKey. Record any
     // decryption failures as field-level errors on the response.
     if (auto error_reason = CheckDecryptionError(
             sub_keys, sub_results, state.match_context.logger.get());
         error_reason.has_value()) {
-      SetMatchedKeyAsFailed(*error_reason, *matched_key);
+      outcomes.push_back({key_index, *error_reason, {}});
       i += subkey_count;
       continue;
     }
 
-    absl::Status status;
+    absl::StatusOr<KeyLookupResult> result;
     if (original_key.field_info_case() == MatchKey::kField) {
-      status = ProcessSingleField(sub_keys.front(), *sub_results.front(),
-                                  crypto_key, state, *lookup_request);
+      if (country_code_hints.has_value() &&
+          sub_keys.front().field_type == FieldType::FIELD_TYPE_PHONE) {
+        deferred_phones.push_back({&sub_keys.front(), *sub_results.front()});
+        i += subkey_count;
+        continue;
+      }
+      result = ProcessSingleField(sub_keys.front(), *sub_results.front(),
+                                  crypto_key, request);
     } else if (original_key.field_info_case() == MatchKey::kCompositeField) {
       auto decrypted_fields_or = ExtractDecryptedFields(sub_keys, sub_results);
       if (!decrypted_fields_or.ok()) {
-        status = decrypted_fields_or.status();
+        result = decrypted_fields_or.status();
       } else {
-        status = ProcessCompositeField(*decrypted_fields_or, key_index,
-                                       crypto_key, state, *lookup_request);
+        result = ProcessCompositeField(*decrypted_fields_or, key_index,
+                                       crypto_key, request);
+        if (result.ok() && country_code_hints.has_value() &&
+            result->decrypted_values.size() > kAddressCountryCodeIndex) {
+          AddCountryCodeHint(result->decrypted_values[kAddressCountryCodeIndex],
+                             key_index.data_records_index, *country_code_hints);
+        }
       }
     } else {
-      status = Status(Error::INVALID_MATCH_KEY_FIELD,
+      result = Status(Error::INVALID_MATCH_KEY_FIELD,
                       "Unsupported match key field type.");
     }
 
-    if (!status.ok()) {
-      SetMatchedKeyAsFailed(ToErrorReason(status), *matched_key);
+    if (!result.ok()) {
+      outcomes.push_back({key_index, ToErrorReason(result.status()), {}});
+    } else {
+      lookup_request->add_data_records()->Swap(&result->lookup_record);
+      outcomes.push_back(
+          {key_index, std::nullopt, std::move(result->decrypted_values)});
     }
 
     // Move to the next key group.
     i += subkey_count;
   }
 
-  lock.Release();
+  if (!deferred_phones.empty()) {
+    ProcessDeferredPhones(deferred_phones, *country_code_hints, crypto_key,
+                          request, *lookup_request, outcomes);
+  }
 
-  // Add Associated Data Types
-  if (state.match_context.request->associated_data_types_size() > 0) {
-    for (const int type :
-         state.match_context.request->associated_data_types()) {
-      RETURN_IF_ERROR(ToLookup(static_cast<AssociatedDataType>(type),
-                               *lookup_request->add_associated_data_keys()));
+  // Apply the outcomes to the shared response and decrypted values.
+  {
+    absl::MutexLock lock(&state.mutex);
+    for (KeyOutcome& outcome : outcomes) {
+      const KeyIndex& key_index = outcome.key_index;
+      MatchedKey* matched_key =
+          state.match_response
+              ->mutable_matched_data_records(key_index.data_records_index)
+              ->mutable_matched_keys(key_index.match_keys_index);
+      // AddKeyToGroup skips failed keys, so no key in this group should already
+      // have STATUS_FAILED. Guard here so any future violation fails loudly
+      // instead of sending a failed key to Lookup Service or overwriting its
+      // original error_reason via SetMatchedKeyAsFailed.
+      if (HasFailedStatus(*matched_key)) {
+        return Status(Error::INTERNAL_ERROR,
+                      "Unexpected error: Match key already has failed status.");
+      }
+      if (outcome.error_reason.has_value()) {
+        SetMatchedKeyAsFailed(*outcome.error_reason, *matched_key);
+      } else {
+        state.decrypted_values[key_index.data_records_index]
+                              [key_index.match_keys_index] =
+            std::move(outcome.decrypted_values);
+      }
     }
   }
 
-  lookup_request->set_application(state.match_context.request->application());
+  // Add Associated Data Types
+  for (const int type : request.associated_data_types()) {
+    RETURN_IF_ERROR(ToLookup(static_cast<AssociatedDataType>(type),
+                             *lookup_request->add_associated_data_keys()));
+  }
+
+  lookup_request->set_application(request.application());
 
   return lookup_request;
 }

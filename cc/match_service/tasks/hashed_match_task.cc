@@ -31,9 +31,9 @@
 #include "cc/core/error/status_macros.h"
 #include "cc/core/logger/log.h"
 #include "cc/match_service/converters/lookup_associated_data_converter.h"
+#include "cc/match_service/data_normalizer/hashed_pii_normalization_utils.h"
 #include "cc/match_service/error/error.h"
 #include "cc/match_service/tasks/associated_data_collector.h"
-#include "cc/match_service/tasks/normalization_utils.h"
 #include "cc/match_service/validators/match_key_encoding_validator.h"
 #include "protos/match_service/backend/lookup.pb.h"
 #include "protos/match_service/backend/match_service.pb.h"
@@ -149,9 +149,9 @@ absl::StatusOr<std::string> GetAddressLookupKey(
   // Normalize country and zip code using MRP-aligned logic.
   // We use the original country code for zip code normalization to match MRP.
   std::string raw_country = address_parts[country_idx];
-  address_parts[country_idx] = NormalizeCountryCode(raw_country);
+  address_parts[country_idx] = NormalizeCountryCodeForHashedPii(raw_country);
   address_parts[zip_idx] =
-      NormalizeZipCode(address_parts[zip_idx], raw_country);
+      NormalizeZipCodeForHashedPii(address_parts[zip_idx], raw_country);
 
   std::string concatenated_address = absl::StrJoin(address_parts, "");
   return sha256_hasher.Base64EncodedHash(concatenated_address);

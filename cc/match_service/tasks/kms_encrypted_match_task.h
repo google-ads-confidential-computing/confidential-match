@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
@@ -192,6 +193,14 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
     absl::Status status = absl::OkStatus();
   };
 
+  // A phone number whose processing is deferred until the country code hints
+  // of its KeyGroup are known. Points into the KeyGroup and its decryption
+  // results, which outlive it.
+  struct DeferredPhone {
+    const encrypted_match_task_internal::EncryptedMatchKey* key;
+    absl::string_view decrypted_val;
+  };
+
   // Handles the processing for a group of keys: Decrypts them, then calls
   // LookupService.
   void OnGroupCryptoKeyReady(
@@ -224,22 +233,56 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
       const encrypted_match_task_internal::KeyGroup& group,
       const CryptoKeyInterface& crypto_key);
 
+  // The lookup record built for a match key, and the values to store in
+  // `MatchRequestContext::decrypted_values` for that match key.
+  struct KeyLookupResult {
+    backend::LookupDataRecord lookup_record;
+    std::vector<std::string> decrypted_values;
+  };
+
+  // The outcome of processing a match key: an error reason if it failed, else
+  // the values to store in `MatchRequestContext::decrypted_values`.
+  struct KeyOutcome {
+    encrypted_match_task_internal::KeyIndex key_index;
+    std::optional<backend::ErrorReason> error_reason;
+    std::vector<std::string> decrypted_values;
+  };
+
   // Helper to handle processing of single field types. When plaintext PII
   // auto-detection is enabled for the request, an email or phone number that
   // is not detected as hashed is normalized, hashed, and encrypted with
-  // `crypto_key` before it is looked up.
-  absl::Status ProcessSingleField(
+  // `crypto_key` before it is looked up. Such a phone number is normalized
+  // with `country_code_hint` (see
+  // UserDataNormalizer::NormalizeAndHashPhoneNumber). Does not modify any
+  // shared state.
+  absl::StatusOr<KeyLookupResult> ProcessSingleField(
       const encrypted_match_task_internal::EncryptedMatchKey& key,
       absl::string_view decrypted_val, const CryptoKeyInterface& crypto_key,
-      MatchRequestContext& state,
-      backend::LookupServiceRequest& lookup_request);
+      const backend::MatchRequest& request,
+      std::optional<absl::string_view> country_code_hint = std::nullopt) const;
+
+  // Processes `deferred_phones` with ProcessSingleField, using the hint of
+  // their data record in `country_code_hints` (keyed by data record index) if
+  // any; the hint is only used for phone numbers that are not detected as
+  // hashed. Appends lookup records to `lookup_request` and outcomes to
+  // `outcomes` without modifying any shared state.
+  void ProcessDeferredPhones(
+      absl::Span<const DeferredPhone> deferred_phones,
+      const absl::flat_hash_map<int, std::string>& country_code_hints,
+      const CryptoKeyInterface& crypto_key,
+      const backend::MatchRequest& request,
+      backend::LookupServiceRequest& lookup_request,
+      std::vector<KeyOutcome>& outcomes) const;
 
   // Normalizes a single-field match key (email or phone number) on a
-  // best-effort basis and returns its Base64 SHA-256 hash. Returns an error
-  // if `field_type` is not an email or phone number, or if normalization or
+  // best-effort basis and returns its Base64 SHA-256 hash. A phone number is
+  // normalized with `country_code_hint` (see
+  // UserDataNormalizer::NormalizeAndHashPhoneNumber). Returns an error if
+  // `field_type` is not an email or phone number, or if normalization or
   // hashing fails.
   absl::StatusOr<std::string> NormalizeAndHashSingleField(
       backend::FieldType field_type, absl::string_view decrypted_value,
+      std::optional<absl::string_view> country_code_hint,
       const backend::UserDataNormalizerOptions& normalizer_options) const;
 
   // Helper to handle reconstruction, hashing, and encryption of composite
@@ -248,13 +291,13 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
   // normalized and its names are hashed; otherwise, only its country and zip
   // code are normalized. In either case, the address parts are then
   // concatenated, the resulting string is hashed, and the hash is encrypted
-  // with `crypto_key`.
-  absl::Status ProcessCompositeField(
+  // with `crypto_key`. Does not modify any shared state.
+  absl::StatusOr<KeyLookupResult> ProcessCompositeField(
       absl::Span<const std::pair<backend::FieldType, absl::string_view>>
           decrypted_fields,
       const encrypted_match_task_internal::KeyIndex& key_index,
-      const CryptoKeyInterface& crypto_key, MatchRequestContext& state,
-      backend::LookupServiceRequest& lookup_request);
+      const CryptoKeyInterface& crypto_key,
+      const backend::MatchRequest& request) const;
 
   // Helper to populate the coordinator info for an encryption key.
   template <typename T>

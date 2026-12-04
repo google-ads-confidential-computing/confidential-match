@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "cc/match_service/tasks/normalization_utils.h"
+#include "cc/match_service/data_normalizer/hashed_pii_normalization_utils.h"
 
 #include <algorithm>
 #include <string>
@@ -42,19 +42,20 @@ std::string RemoveNonAlphanumeric(absl::string_view s) {
 
 }  // namespace
 
-std::string NormalizeCountryCode(absl::string_view country_code) {
+std::string NormalizeCountryCodeForHashedPii(absl::string_view country_code) {
   return absl::AsciiStrToLower(absl::StripAsciiWhitespace(country_code));
 }
 
-std::string NormalizeZipCode(absl::string_view zip_code,
-                             absl::string_view country_code) {
+std::string NormalizeZipCodeForHashedPii(absl::string_view zip_code,
+                                         absl::string_view country_code) {
   std::string alphanumeric = RemoveNonAlphanumeric(zip_code);
   if (alphanumeric.empty()) {
     return std::string(zip_code);
   }
 
   std::string lowercase = absl::AsciiStrToLower(alphanumeric);
-  std::string normalized_country = NormalizeCountryCode(country_code);
+  std::string normalized_country =
+      NormalizeCountryCodeForHashedPii(country_code);
 
   if (normalized_country == kUsCountryCode) {
     if (lowercase.length() <= 5) {

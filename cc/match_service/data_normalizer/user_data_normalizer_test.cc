@@ -173,7 +173,7 @@ TEST_F(UserDataNormalizerTest, PhoneWithPlusSignIgnoresHint) {
               IsOkAndHolds(Hash("+442012345678")));
 }
 
-TEST_F(UserDataNormalizerTest, PhoneInvalidHintRetriesWithoutHint) {
+TEST_F(UserDataNormalizerTest, PhoneUnknownHintIsIgnored) {
   options_.mutable_phone_number_normalizer_options()->set_use_country_code_hint(
       true);
 
@@ -524,6 +524,35 @@ TEST(UserDataNormalizerHasherErrorTest, AddressLastNameHashErrorIsPropagated) {
 
   EXPECT_THAT(normalizer.NormalizeAndHashCompositeAddress(parts, options),
               StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(ToPhoneCountryCodeHintTest, AcceptsAlpha2CountryCode) {
+  EXPECT_EQ(ToPhoneCountryCodeHint("US"), "us");
+}
+
+TEST(ToPhoneCountryCodeHintTest, AcceptsAlpha3CountryCode) {
+  EXPECT_EQ(ToPhoneCountryCodeHint("GBR"), "gb");
+}
+
+TEST(ToPhoneCountryCodeHintTest, AcceptsCountryName) {
+  EXPECT_EQ(ToPhoneCountryCodeHint("United Kingdom"), "gb");
+}
+
+TEST(ToPhoneCountryCodeHintTest, IgnoresSurroundingWhitespaceAndCase) {
+  EXPECT_EQ(ToPhoneCountryCodeHint(" uSa "), "us");
+}
+
+TEST(ToPhoneCountryCodeHintTest, ReturnsNulloptForEmptyCountry) {
+  EXPECT_EQ(ToPhoneCountryCodeHint(""), std::nullopt);
+  EXPECT_EQ(ToPhoneCountryCodeHint("  "), std::nullopt);
+}
+
+TEST(ToPhoneCountryCodeHintTest, ReturnsNulloptForUnknownCountry) {
+  EXPECT_EQ(ToPhoneCountryCodeHint("Atlantis"), std::nullopt);
+}
+
+TEST(ToPhoneCountryCodeHintTest, ReturnsNulloptForCountryWithoutCallingCode) {
+  EXPECT_EQ(ToPhoneCountryCodeHint("AN"), std::nullopt);
 }
 
 }  // namespace

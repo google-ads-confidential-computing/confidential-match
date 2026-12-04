@@ -24,8 +24,8 @@ cc_library(
         "canonical_countries.h",
     ],
     deps = [
+        "//cc/match_service/data_normalizer:hashed_pii_normalization_utils",
         "//cc/match_service/error",
-        "//cc/match_service/tasks:normalization_utils",
         "//cc/match_service/validators:match_key_encoding_validator",
         "//protos/match_service/backend:match_service_cc_proto",
         "@com_google_absl//absl/base:no_destructor",

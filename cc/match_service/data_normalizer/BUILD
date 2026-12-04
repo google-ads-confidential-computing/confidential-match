@@ -17,6 +17,25 @@ load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 package(default_visibility = ["//cc/match_service:__subpackages__"])
 
 cc_library(
+    name = "hashed_pii_normalization_utils",
+    srcs = ["hashed_pii_normalization_utils.cc"],
+    hdrs = ["hashed_pii_normalization_utils.h"],
+    deps = [
+        "//cc/external:absl_strings",
+    ],
+)
+
+cc_test(
+    name = "hashed_pii_normalization_utils_test",
+    srcs = ["hashed_pii_normalization_utils_test.cc"],
+    deps = [
+        ":hashed_pii_normalization_utils",
+        "//cc/external:absl_status",
+        "//cc/external:google_gtest_main",
+    ],
+)
+
+cc_library(
     name = "user_data_normalizer",
     srcs = ["user_data_normalizer.cc"],
     hdrs = ["user_data_normalizer.h"],

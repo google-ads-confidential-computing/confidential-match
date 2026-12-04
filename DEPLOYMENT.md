@@ -1,5 +1,37 @@
 # Confidential Match Deployment History
 
+## Dec 4, 2026
+
+*   Version: v1.624.0
+*   Lookup Service
+    *   Image Digest:
+        sha256:d6586ac153f060ab7d929fc2a5813bff43bff7e55ce72392eb04000e3378c7e8
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/lookup_server_gcp_signature@sha256:e874b3aebabdd8801c81b7b2cd45e31e45c5af0c81c58908313ed1adf04e761d)
+*   Match Request Processor
+    *   Image Digest:
+        sha256:d4f56f338478454b260cf661a2bb1ebc2570aecec7ce7f651cbabebd216edff0
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/mrp_app_gcp_signature@sha256:a6c0e95e4a0104055236e8f8f778ab9a7a0bc6138bdd4b9a5746633b6aaeaa93)
+*   Match Service
+    *   Image Digest:
+        sha256:2f336e24f44093ad0177556f17c724b28a2dccb9ae03c2ac24a5005807d68c2c
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/match_service_gcp_signature@sha256:c136d1af550bac825fff9cc7b6efd5d546a0c9233512d81b08db66eca7beaeca)
+
+## Nov 24, 2026
+
+*   Version: v1.614.0
+*   Lookup Service
+    *   Image Digest:
+        sha256:726a2c68aec9540b7eaaf8dd04206adea44bb8ab2550c5bc8b3db18ae8886541
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/lookup_server_gcp_signature@sha256:b2503722f2f727d5501e0e1f53b0a6bac11502ef052578cbe92d59cee9c65caa)
+*   Match Request Processor
+    *   Image Digest:
+        sha256:d4f56f338478454b260cf661a2bb1ebc2570aecec7ce7f651cbabebd216edff0
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/mrp_app_gcp_signature@sha256:a6c0e95e4a0104055236e8f8f778ab9a7a0bc6138bdd4b9a5746633b6aaeaa93)
+*   Match Service
+    *   Image Digest:
+        sha256:95eb03a4a44628aa350512c101bae6c5ed5d2fa393cbfee649f0467dc4d12764
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/match_service_gcp_signature@sha256:e1c4fb91b037f85b8bf416cd6158bf412f13d6e44ba2ff475b5fdee7145a820e)
+
 ## Nov 19, 2026
 
 *   Version: v1.611.0

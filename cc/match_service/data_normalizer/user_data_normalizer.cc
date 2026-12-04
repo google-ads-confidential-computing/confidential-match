@@ -28,6 +28,7 @@
 #include "cc/core/error/status_macros.h"
 #include "cc/match_service/error/error.h"
 #include "cc/public/core/interface/execution_result.h"
+#include "cc/public/cpio/utils/data_normalization/plaintext_pii/phone_country_codes.h"
 #include "cc/public/cpio/utils/data_normalization/plaintext_pii/pii_normalizer.h"
 #include "protos/match_service/backend/error.pb.h"
 #include "protos/match_service/backend/match_service.pb.h"
@@ -114,6 +115,17 @@ std::string NormalizeZipCode(absl::string_view zip_code,
 
 }  // namespace
 
+std::optional<std::string> ToPhoneCountryCodeHint(absl::string_view country) {
+  if (country.empty()) {
+    return std::nullopt;
+  }
+  std::string hint = NormalizeCountryCode(country);
+  if (hint.empty() || !scp::cpio::GetPhoneCountryCodesMap().contains(hint)) {
+    return std::nullopt;
+  }
+  return hint;
+}
+
 absl::StatusOr<std::string> UserDataNormalizer::NormalizeAndHashEmail(
     absl::string_view email, const UserDataNormalizerOptions& options) const {
   // SCP fails if the email does not contain exactly one '@'. Normalization is
@@ -129,26 +141,18 @@ absl::StatusOr<std::string> UserDataNormalizer::NormalizeAndHashEmail(
 absl::StatusOr<std::string> UserDataNormalizer::NormalizeAndHashPhoneNumber(
     absl::string_view phone, std::optional<absl::string_view> country_code_hint,
     const UserDataNormalizerOptions& options) const {
-  std::string phone_str(phone);
-  std::optional<std::string> canonical_hint;
+  std::optional<std::string> hint;
   if (options.phone_number_normalizer_options().use_country_code_hint() &&
       country_code_hint.has_value()) {
-    std::string hint = NormalizeCountryCode(*country_code_hint);
-    if (!hint.empty()) {
-      canonical_hint = std::move(hint);
-    }
+    hint = ToPhoneCountryCodeHint(*country_code_hint);
   }
-  // SCP only fails when the hint is not a known country. The hint comes from
-  // user data, so retry without it; SCP never fails without a hint. If
-  // normalization still fails, the unnormalized phone number is hashed
-  // (best-effort).
+  // SCP only fails when the hint is not a country with a calling code, which
+  // ToPhoneCountryCodeHint rules out. If it still fails, the unnormalized
+  // phone number is hashed (best-effort).
   ExecutionResultOr<std::string> normalized =
-      scp::cpio::NormalizePhoneNumber(phone_str, canonical_hint);
-  if (!normalized.has_value() && canonical_hint.has_value()) {
-    normalized = scp::cpio::NormalizePhoneNumber(phone_str, std::nullopt);
-  }
+      scp::cpio::NormalizePhoneNumber(std::string(phone), hint);
   return sha256_hasher_->Base64EncodedHash(
-      std::move(normalized).value_or(std::string(phone)));
+      normalized.has_value() ? absl::string_view(*normalized) : phone);
 }
 
 absl::StatusOr<std::vector<std::string>>

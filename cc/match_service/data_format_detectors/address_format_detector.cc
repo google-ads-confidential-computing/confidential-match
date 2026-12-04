@@ -23,8 +23,8 @@
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
 #include "cc/match_service/data_format_detectors/canonical_countries.h"
+#include "cc/match_service/data_normalizer/hashed_pii_normalization_utils.h"
 #include "cc/match_service/error/error.h"
-#include "cc/match_service/tasks/normalization_utils.h"
 #include "cc/match_service/validators/match_key_encoding_validator.h"
 #include "protos/match_service/backend/match_service.pb.h"
 
@@ -42,7 +42,7 @@ constexpr size_t kMinRawEncryptedPiiBytesForAead = 28;
 constexpr size_t kMinRawEncryptedPiiBytesForHybrid = 48;
 
 bool IsInCanonicalCountriesMap(absl::string_view country_code) {
-  std::string normalized = NormalizeCountryCode(country_code);
+  std::string normalized = NormalizeCountryCodeForHashedPii(country_code);
 
   return GetCanonicalCountriesMap().contains(normalized);
 }

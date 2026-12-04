@@ -29,6 +29,15 @@
 
 namespace google::confidential_match::match_service {
 
+// Returns the country code hint for normalizing plaintext phone numbers, given
+// `country`, a country name or code (e.g. "United Kingdom", "GBR" or "GB").
+//
+// The country is canonicalized to a lowercase ISO-3166 alpha-2 code the same
+// way as the country of a plaintext composite address. Returns std::nullopt if
+// the country is empty, cannot be canonicalized, or has no phone calling code,
+// since such a hint cannot be used to prefix a calling code.
+std::optional<std::string> ToPhoneCountryCodeHint(absl::string_view country);
+
 // Normalizes and hashes decrypted plaintext PII match keys using SCP's shared
 // `plaintext_pii` normalizers.
 //
@@ -69,11 +78,11 @@ class UserDataNormalizer {
   // All characters other than digits and a leading '+' are removed. A number
   // that starts with '+' is kept as is. Otherwise:
   // * If `options.phone_number_normalizer_options().use_country_code_hint()`
-  //   is true and `country_code_hint` canonicalizes to a known country, the
-  //   number is prefixed with that country's calling code (E.164). The hint
-  //   is a country name or code (e.g. from a composite address in the same
-  //   data record) and is canonicalized with SCP's NormalizeCountryCode, so
-  //   "United Kingdom", "GBR" and "GB" all work.
+  //   is true and ToPhoneCountryCodeHint(`country_code_hint`) returns a
+  //   country, the number is prefixed with that country's calling code
+  //   (E.164). The hint is a country name or code (e.g. from a composite
+  //   address in the same data record), so "United Kingdom", "GBR" and "GB"
+  //   all work.
   // * Otherwise (no hint, hint not used, or unknown country), only "+" is
   //   prepended, so a national number is not real E.164 (e.g. "6502530000"
   //   becomes "+6502530000").
