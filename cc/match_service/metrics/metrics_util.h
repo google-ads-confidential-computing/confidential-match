@@ -59,6 +59,10 @@ inline constexpr absl::string_view kServerStartupLatencyInMilliMetricName =
     "ServerStartupLatencyInMilliseconds";
 inline constexpr absl::string_view kServerStartupErrorCountMetricName =
     "ServerStartupErrorCount";
+inline constexpr absl::string_view kPiiFormatDetectionCountMetricName =
+    "MatchRequestPiiFormatDetectionCount";
+inline constexpr absl::string_view kPlaintextPiiNormalizationCountMetricName =
+    "MatchRequestPlaintextPiiNormalizationCount";
 
 // Metric labels and values
 inline constexpr absl::string_view kEncryptionTypeLabel = "EncryptionType";
@@ -76,6 +80,29 @@ inline constexpr absl::string_view kGrpcStatusCodeLabel = "GrpcStatusCode";
 
 inline constexpr absl::string_view kShardLabel = "LookupServerShard";
 inline constexpr absl::string_view kKeyFormatLabel = "KeyFormat";
+
+inline constexpr absl::string_view kPiiFieldTypeLabel = "PiiFieldType";
+inline constexpr absl::string_view kPiiFieldTypeEmail = "EMAIL";
+inline constexpr absl::string_view kPiiFieldTypePhone = "PHONE";
+inline constexpr absl::string_view kPiiFieldTypeAddress = "ADDRESS";
+inline constexpr absl::string_view kPiiFieldTypeFirstName = "FIRST_NAME";
+inline constexpr absl::string_view kPiiFieldTypeLastName = "LAST_NAME";
+inline constexpr absl::string_view kPiiFieldTypeCountryCode = "COUNTRY_CODE";
+inline constexpr absl::string_view kPiiFieldTypeZipCode = "ZIP_CODE";
+
+inline constexpr absl::string_view kDetectedFormatLabel = "DetectedFormat";
+inline constexpr absl::string_view kDetectedFormatHashed = "HASHED";
+inline constexpr absl::string_view kDetectedFormatPlaintext = "PLAINTEXT";
+inline constexpr absl::string_view kDetectedFormatUnknown = "UNKNOWN";
+
+inline constexpr absl::string_view kNormalizationOutcomeLabel =
+    "NormalizationOutcome";
+inline constexpr absl::string_view kNormalizationOutcomeModified =
+    "NORMALIZED_MODIFIED";
+inline constexpr absl::string_view kNormalizationOutcomeUnchanged =
+    "NORMALIZED_UNCHANGED";
+inline constexpr absl::string_view kNormalizationOutcomeFallbackUnnormalized =
+    "FALLBACK_UNNORMALIZED";
 
 // Asynchronously publishes a metric using the provided MetricClient.
 // Logs an error message to the logger if the metric client fails to record it.

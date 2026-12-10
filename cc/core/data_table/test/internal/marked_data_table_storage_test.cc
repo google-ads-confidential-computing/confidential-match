@@ -1672,4 +1672,208 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(),
             storage.TotalLiveArenaBytes());
 }
+
+extern "C" int mallctl(const char* name, void* oldp, size_t* oldlenp,
+                       void* newp, size_t newlen) __attribute__((weak));
+
+namespace {
+
+bool ReadJemallocDirtyPages(size_t& pdirty_out) {
+  uint64_t epoch = 1;
+  size_t epoch_sz = sizeof(epoch);
+  if (mallctl("epoch", &epoch, &epoch_sz, &epoch, sizeof(epoch)) != 0) {
+    return false;
+  }
+  size_t pdirty = 0;
+  size_t pdirty_sz = sizeof(pdirty);
+  if (mallctl("stats.arenas.4096.pdirty", &pdirty, &pdirty_sz, nullptr, 0) !=
+      0) {
+    return false;
+  }
+  pdirty_out = pdirty;
+  return true;
+}
+
+void AllocateAndFreeWorkerBuffers() {
+  // Allocate and free 4 MiB buffers (below jemalloc 5.x's 8 MiB
+  // oversize_threshold) on a worker thread so a regular worker arena retains
+  // dirty pages, simulating transient load worker buffers. Touch every page
+  // through a volatile pointer so -O3 cannot elide the heap allocations.
+  std::thread worker([]() {
+    constexpr size_t kBufferBytes = 4u * 1024u * 1024u;
+    constexpr size_t kPageBytes = 4096u;
+    std::vector<char> buf1(kBufferBytes);
+    std::vector<char> buf2(kBufferBytes);
+    volatile char* p1 = buf1.data();
+    volatile char* p2 = buf2.data();
+    for (size_t i = 0; i < kBufferBytes; i += kPageBytes) {
+      p1[i] = static_cast<char>(i);
+      p2[i] = static_cast<char>(i + 1);
+    }
+  });
+  worker.join();
+}
+
+}  // namespace
+
+TEST(MarkedDataTableStorageShardedArenaTest,
+     RemoveUnmatchedVersionsAndCompactPurgesJemallocOnNoOpRefresh) {
+  MarkedDataTableStorage storage(/*expected_entry_count=*/0,
+                                 DataTableStorageMode::kShardedArena);
+
+  DataValue val;
+  val.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
+  val.mutable_associated_data(0)->set_bytes_value("gaia_noop_refresh");
+
+  // Initial load + finalize trims the tail slab to exact live bytes.
+  EXPECT_SUCCESS(storage.Replace(kHash, {val}, /*version_id=*/1));
+  EXPECT_EQ(storage.RemoveUnmatchedVersionsAndCompact(/*version_id_to_keep=*/1),
+            0u);
+  const size_t allocated_after_v1 = storage.TotalAllocatedArenaSlabBytes();
+
+  // Identical re-export: overwrites in-place with 0 dead bytes and 0 slab
+  // shrinkage (shards_with_freed_slabs == 0).
+  EXPECT_SUCCESS(storage.Replace(kHash, {val}, /*version_id=*/2));
+
+  if (mallctl == nullptr) {
+    EXPECT_EQ(
+        storage.RemoveUnmatchedVersionsAndCompact(/*version_id_to_keep=*/2),
+        0u);
+    EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(), allocated_after_v1);
+    GTEST_SKIP() << "jemalloc mallctl not linked in this build.";
+  }
+
+  AllocateAndFreeWorkerBuffers();
+
+  size_t dirty_before = 0;
+  ASSERT_TRUE(ReadJemallocDirtyPages(dirty_before))
+      << "Expected jemalloc stats.arenas.4096.pdirty to be readable.";
+  EXPECT_GT(dirty_before, 0u);
+
+  EXPECT_EQ(storage.RemoveUnmatchedVersionsAndCompact(/*version_id_to_keep=*/2),
+            0u);
+  EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(), allocated_after_v1);
+
+  size_t dirty_after = 0;
+  ASSERT_TRUE(ReadJemallocDirtyPages(dirty_after));
+  EXPECT_LT(dirty_after, dirty_before);
+}
+
+TEST(MarkedDataTableStorageShardedArenaTest,
+     PurgeUnusedMemoryFlushesTcacheAndPurgesWorkerDirtyPages) {
+  if (mallctl == nullptr) {
+    MarkedDataTableStorage::PurgeUnusedMemory();
+    GTEST_SKIP() << "jemalloc mallctl not linked in this build.";
+  }
+
+  AllocateAndFreeWorkerBuffers();
+  // Also allocate and free smaller buffers on the calling thread to exercise
+  // thread.tcache.flush before arena purge.
+  {
+    std::vector<std::vector<char>> local_buffers;
+    local_buffers.reserve(256);
+    for (int i = 0; i < 256; ++i) {
+      local_buffers.emplace_back(4096);
+      volatile char* p = local_buffers.back().data();
+      p[0] = static_cast<char>(i);
+      p[4095] = static_cast<char>(i);
+    }
+  }
+
+  size_t dirty_before = 0;
+  ASSERT_TRUE(ReadJemallocDirtyPages(dirty_before))
+      << "Expected jemalloc stats.arenas.4096.pdirty to be readable.";
+  EXPECT_GT(dirty_before, 0u);
+
+  MarkedDataTableStorage::PurgeUnusedMemory();
+
+  size_t dirty_after = 0;
+  ASSERT_TRUE(ReadJemallocDirtyPages(dirty_after));
+  EXPECT_LT(dirty_after, dirty_before);
+}
+
+TEST(MarkedDataTableStorageShardedArenaTest,
+     RemoveUnmatchedVersionsAndCompactSkipsCompactionBelowDeadByteThreshold) {
+  MarkedDataTableStorage storage(/*expected_entry_count=*/0,
+                                 DataTableStorageMode::kShardedArena);
+
+  // Collect 200 distinct 32-byte keys mapping to the same shard.
+  constexpr size_t kInitialKeys = 200;
+  const size_t target_shard = MarkedDataTableStorage::GetShardIndex(kHash);
+  std::vector<std::string> shard_keys;
+  shard_keys.reserve(kInitialKeys);
+  std::string candidate_key = "dead-thresh-key-0000000000000000";
+  ASSERT_EQ(candidate_key.size(), kMarkedDataTableKeyLength);
+  for (uint64_t candidate = 0; shard_keys.size() < kInitialKeys; ++candidate) {
+    uint64_t n = candidate;
+    for (size_t pos = kMarkedDataTableKeyLength - 1; pos >= 16; --pos) {
+      candidate_key[pos] = static_cast<char>('0' + (n % 10));
+      n /= 10;
+    }
+    if (MarkedDataTableStorage::GetShardIndex(candidate_key) == target_shard) {
+      shard_keys.push_back(candidate_key);
+    }
+  }
+
+  DataValue val;
+  val.add_associated_data()->set_key(std::string(kPiiTypeKey));
+  val.mutable_associated_data(0)->set_string_value("P");
+  val.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
+  val.mutable_associated_data(1)->set_bytes_value(std::string(44, 'A'));
+
+  // 1. Initial load + finalize trims the tail slab within the 1/64 waste bound.
+  for (size_t i = 0; i < kInitialKeys; ++i) {
+    EXPECT_SUCCESS(storage.Replace(shard_keys[i], {val}, /*version_id=*/1));
+  }
+  EXPECT_EQ(storage.RemoveUnmatchedVersionsAndCompact(/*version_id_to_keep=*/1),
+            0u);
+  const size_t allocated_v1 = storage.TotalAllocatedArenaSlabBytes();
+  EXPECT_GE(allocated_v1, storage.TotalLiveArenaBytes());
+  EXPECT_LE((allocated_v1 - storage.TotalLiveArenaBytes()) * 64,
+            storage.TotalLiveArenaBytes());
+
+  // 2. Refresh dropping 1 of 200 keys (~0.5% dead bytes <= 1/64 threshold).
+  // The shard must stay on the in-place TrimTailSlab() fast path rather than
+  // reallocating the entire arena.
+  for (size_t i = 1; i < kInitialKeys; ++i) {
+    EXPECT_SUCCESS(storage.Replace(shard_keys[i], {val}, /*version_id=*/2));
+  }
+  EXPECT_EQ(storage.RemoveUnmatchedVersionsAndCompact(/*version_id_to_keep=*/2),
+            1u);
+  EXPECT_EQ(storage.TotalEntryCount(), kInitialKeys - 1);
+  EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(), allocated_v1);
+  EXPECT_GT(storage.TotalAllocatedArenaSlabBytes(),
+            storage.TotalLiveArenaBytes());
+
+  std::vector<DataValue> out;
+  EXPECT_THAT(
+      storage.Find(shard_keys[0], out),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+  EXPECT_SUCCESS(storage.Find(shard_keys[1], out));
+  EXPECT_THAT(out, ElementsAre(EqualsProto(val)));
+
+  // 3. Refresh dropping 4 more keys (cumulative 5 dead vs 195 live = ~2.56% >
+  // 1/64 threshold). Full compaction must now trigger and reclaim all dead
+  // bytes.
+  for (size_t i = 5; i < kInitialKeys; ++i) {
+    EXPECT_SUCCESS(storage.Replace(shard_keys[i], {val}, /*version_id=*/3));
+  }
+  EXPECT_EQ(storage.RemoveUnmatchedVersionsAndCompact(/*version_id_to_keep=*/3),
+            4u);
+  EXPECT_EQ(storage.TotalEntryCount(), kInitialKeys - 5);
+  EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(),
+            storage.TotalLiveArenaBytes());
+
+  for (size_t i = 0; i < 5; ++i) {
+    out.clear();
+    EXPECT_THAT(
+        storage.Find(shard_keys[i], out),
+        ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+  }
+  for (size_t i = 5; i < kInitialKeys; ++i) {
+    out.clear();
+    EXPECT_SUCCESS(storage.Find(shard_keys[i], out));
+    EXPECT_THAT(out, ElementsAre(EqualsProto(val)));
+  }
+}
 }  // namespace google::confidential_match

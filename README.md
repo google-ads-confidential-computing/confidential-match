@@ -26,8 +26,8 @@ dependencies:
     * * `sudo apt install docker.io`
     * Manage Docker as non-root: https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user
 
-* Bazel 7.7.1
-    * https://bazel.build/versions/7.7.0/install/ubuntu
+* Bazel 8.9.0
+    * https://bazel.build/install/ubuntu
         * Follow until Step 2
     * If installing Bazelisk, it must be callable with the command `bazel`
 * OpenJDK JDK 17

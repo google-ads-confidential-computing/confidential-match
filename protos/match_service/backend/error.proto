@@ -122,8 +122,12 @@ message Error {
     KEY_FETCHING_ERROR = 26 [(backend_rpc_code) = INTERNAL];
 
     // The customer does not have permission to access the provided key.
-    CUSTOMER_KEY_PERMISSION_DENIED = 27
-        [(backend_rpc_code) = PERMISSION_DENIED];
+    // Deprecated: Use WIP_AUTH_FAILED, KEK_PERMISSION_DENIED, or
+    // AWS_AUTH_FAILED instead.
+    CUSTOMER_KEY_PERMISSION_DENIED = 27 [
+      (backend_rpc_code) = PERMISSION_DENIED,
+      deprecated = true
+    ];
 
     // The number of requests to STS in the cloud (to access KMS) exceeded the
     // customer's quota.
@@ -149,5 +153,24 @@ message Error {
 
     // A match key value that is expected to be a hash is not a valid hash.
     INVALID_HASHED_VALUE = 34 [(backend_rpc_code) = INVALID_ARGUMENT];
+
+    // The key encryption key (KEK) of the wrapped key is missing, malformed,
+    // does not exist, or is disabled or destroyed in the KMS.
+    INVALID_KEK = 35 [(backend_rpc_code) = INVALID_ARGUMENT];
+
+    // Authentication using the Workload Identity Pool (WIP) provider failed
+    // (e.g. the WIP provider is missing, malformed, or does not exist, or the
+    // token exchange was rejected because the attestation condition was not
+    // satisfied).
+    WIP_AUTH_FAILED = 36 [(backend_rpc_code) = PERMISSION_DENIED];
+
+    // The caller does not have permission to decrypt with the key encryption
+    // key (KEK).
+    KEK_PERMISSION_DENIED = 37 [(backend_rpc_code) = PERMISSION_DENIED];
+
+    // AWS authentication failed (e.g. the role ARN is missing or malformed,
+    // the role could not be assumed, or the KEK policy's attestation condition
+    // was not satisfied).
+    AWS_AUTH_FAILED = 38 [(backend_rpc_code) = PERMISSION_DENIED];
   }
 }

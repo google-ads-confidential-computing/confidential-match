@@ -33,6 +33,8 @@ java_test(
         "//java/com/google/cm/util",
         "//java/external:google_truth",
         "//java/external:protobuf_java",
+        "//protos/mrp/api:java_proto",
+        "//protos/shared/api/errors:java_proto",
     ],
 )
 

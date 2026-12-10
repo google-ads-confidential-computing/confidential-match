@@ -29,6 +29,26 @@
 
 namespace google::confidential_match::match_service {
 
+// Outcome of normalizing a single plaintext PII field or subfield.
+enum class NormalizationOutcome {
+  // Normalization succeeded and produced a value different from the input.
+  kNormalizedModified,
+  // Normalization succeeded and produced the same value as the input.
+  kNormalizedUnchanged,
+  // Normalization failed (or produced an empty value where disallowed), so the
+  // unnormalized value was used as a fallback.
+  kFallbackUnnormalized,
+};
+
+// Per-subfield normalization outcomes for a composite address.
+struct CompositeAddressNormalizationOutcomes {
+  NormalizationOutcome first_name = NormalizationOutcome::kNormalizedUnchanged;
+  NormalizationOutcome last_name = NormalizationOutcome::kNormalizedUnchanged;
+  NormalizationOutcome country_code =
+      NormalizationOutcome::kNormalizedUnchanged;
+  NormalizationOutcome zip_code = NormalizationOutcome::kNormalizedUnchanged;
+};
+
 // Returns the country code hint for normalizing plaintext phone numbers, given
 // `country`, a country name or code (e.g. "United Kingdom", "GBR" or "GB").
 //
@@ -69,9 +89,15 @@ class UserDataNormalizer {
   //
   // A value that does not contain exactly one '@' (including an empty value)
   // cannot be normalized, so the unnormalized value is hashed.
+  //
+  // If `outcome` is non-null, it is written only on success:
+  // `kNormalizedModified` if normalization changed the value,
+  // `kNormalizedUnchanged` if it matched `email`, or `kFallbackUnnormalized`
+  // if normalization failed.
   absl::StatusOr<std::string> NormalizeAndHashEmail(
       absl::string_view email,
-      const backend::UserDataNormalizerOptions& options) const;
+      const backend::UserDataNormalizerOptions& options,
+      NormalizationOutcome* outcome = nullptr) const;
 
   // Normalizes a plaintext phone number and returns its Base64 SHA-256 hash.
   //
@@ -88,10 +114,16 @@ class UserDataNormalizer {
   //   becomes "+6502530000").
   //
   // A value without digits (including an empty value) becomes "+".
+  //
+  // If `outcome` is non-null, it is written only on success:
+  // `kNormalizedModified` if normalization changed the value,
+  // `kNormalizedUnchanged` if it matched `phone`, or `kFallbackUnnormalized`
+  // if normalization failed.
   absl::StatusOr<std::string> NormalizeAndHashPhoneNumber(
       absl::string_view phone,
       std::optional<absl::string_view> country_code_hint,
-      const backend::UserDataNormalizerOptions& options) const;
+      const backend::UserDataNormalizerOptions& options,
+      NormalizationOutcome* outcome = nullptr) const;
 
   // Normalizes a non-hashed composite address and hashes its names.
   // `address_parts` holds the decrypted address parts in the order
@@ -121,18 +153,32 @@ class UserDataNormalizer {
   //
   // Returns an INVALID_MATCH_KEY_FIELD error if `address_parts` does not have
   // exactly 4 parts, or the hasher's error if hashing fails.
+  //
+  // If `outcomes` is non-null, its per-subfield outcomes are written only on
+  // success (`kNormalizedModified`, `kNormalizedUnchanged`, or
+  // `kFallbackUnnormalized` for names/zip codes when normalization fails or
+  // falls back; `country_code` is always `kNormalizedModified` or
+  // `kNormalizedUnchanged`). Trimming whitespace from a name counts as
+  // `kNormalizedModified`.
   absl::StatusOr<std::vector<std::string>> NormalizeAndHashCompositeAddress(
       const std::vector<std::string>& address_parts,
-      const backend::UserDataNormalizerOptions& options) const;
+      const backend::UserDataNormalizerOptions& options,
+      CompositeAddressNormalizationOutcomes* outcomes = nullptr) const;
 
  private:
   // Normalizes a plaintext name (best-effort) and returns its Base64 SHA-256
   // hash. An empty or whitespace-only name is hashed as the empty string, and
   // a name that becomes empty after normalization falls back to the trimmed
   // unnormalized name.
+  //
+  // If `outcome` is non-null, it is written only on success:
+  // `kNormalizedUnchanged` if the normalized value matches `name` (including
+  // empty `name`), `kNormalizedModified` if normalization or whitespace
+  // trimming changed `name` (including whitespace-only `name`), or
+  // `kFallbackUnnormalized` if normalization failed or became empty.
   absl::StatusOr<std::string> NormalizeAndHashName(
-      absl::string_view name,
-      const backend::UserDataNormalizerOptions& options) const;
+      absl::string_view name, const backend::UserDataNormalizerOptions& options,
+      NormalizationOutcome* outcome = nullptr) const;
 
   // The hasher used to generate Base64 SHA-256 hashes. Not owned.
   const HasherInterface* sha256_hasher_;

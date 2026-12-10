@@ -68,6 +68,8 @@ using ::google::confidential_match::match_service::backend::AssociatedDataType;
 using ::google::confidential_match::match_service::backend::CompositeField;
 using ::google::confidential_match::match_service::backend::CompositeFieldType;
 using ::google::confidential_match::match_service::backend::DataRecord;
+using ::google::confidential_match::match_service::backend::
+    DecryptedUserDataFormat;
 using ::google::confidential_match::match_service::backend::EncryptionKey;
 using ::google::confidential_match::match_service::backend::Error;
 using ::google::confidential_match::match_service::backend::ErrorReason;
@@ -93,6 +95,8 @@ using ::google::confidential_match::match_service::backend::MatchKeyEncoding;
 using ::google::confidential_match::match_service::backend::MatchKeyFormat;
 using ::google::confidential_match::match_service::backend::MatchRequest;
 using ::google::confidential_match::match_service::backend::MatchResponse;
+using ::google::confidential_match::match_service::backend::
+    UserDataDiagnostics;
 using ::google::confidential_match::match_service::
     encrypted_match_task_internal::CountSubkeysForMatchKey;
 using ::google::confidential_match::match_service::
@@ -967,14 +971,56 @@ absl::Status PreFillResponseAndResizeValues(
   return absl::OkStatus();
 }
 
-absl::string_view GetEncryptionKeyType(const EncryptionKeyInfo& key_info) {
-  if (key_info.has_coordinator_key_info()) {
+absl::string_view GetEncryptionKeyType(const EncryptionKey& key) {
+  if (key.has_coordinator_key()) {
     return metrics::kCoordinatorKeyType;
   }
   return metrics::kWrappedKeyType;
 }
 
-std::string GetApplication(const MatchRequest& request) {
+absl::string_view GetDetectedFormatLabel(scp::cpio::UserDataFormat format) {
+  switch (format) {
+    case scp::cpio::UserDataFormat::kHashed:
+      return metrics::kDetectedFormatHashed;
+    case scp::cpio::UserDataFormat::kUnhashed:
+      return metrics::kDetectedFormatPlaintext;
+    case scp::cpio::UserDataFormat::kUnknown:
+      return metrics::kDetectedFormatUnknown;
+  }
+  return metrics::kDetectedFormatUnknown;
+}
+
+absl::string_view GetNormalizationOutcomeLabel(NormalizationOutcome outcome) {
+  switch (outcome) {
+    case NormalizationOutcome::kNormalizedModified:
+      return metrics::kNormalizationOutcomeModified;
+    case NormalizationOutcome::kNormalizedUnchanged:
+      return metrics::kNormalizationOutcomeUnchanged;
+    case NormalizationOutcome::kFallbackUnnormalized:
+      return metrics::kNormalizationOutcomeFallbackUnnormalized;
+  }
+  return metrics::kNormalizationOutcomeFallbackUnnormalized;
+}
+
+Metric CreatePiiCounterMetric(absl::string_view metric_name,
+                              absl::string_view application,
+                              absl::string_view encryption_type,
+                              absl::string_view pii_field_type,
+                              absl::string_view outcome_label,
+                              absl::string_view outcome_value, int64_t count) {
+  Metric m;
+  m.set_name(metric_name);
+  m.set_type(MetricType::METRIC_TYPE_COUNTER);
+  m.set_unit(MetricUnit::METRIC_UNIT_COUNT);
+  m.set_value(absl::StrCat(count));
+  (*m.mutable_labels())[metrics::kApplicationLabel] = application;
+  (*m.mutable_labels())[metrics::kEncryptionTypeLabel] = encryption_type;
+  (*m.mutable_labels())[metrics::kPiiFieldTypeLabel] = pii_field_type;
+  (*m.mutable_labels())[outcome_label] = outcome_value;
+  return m;
+}
+
+absl::string_view GetApplication(const MatchRequest& request) {
   return Application_Name(request.application());
 }
 
@@ -983,14 +1029,14 @@ std::string GetMatchKeyFormat(const MatchRequest& request) {
 }
 
 Metric CreateKeyFetchingCountMetric(const MatchRequest& request,
-                                    const EncryptionKeyInfo& key_info) {
+                                    const EncryptionKey& key) {
   Metric m;
   m.set_name(metrics::kKeyFetchingRequestCountMetricName);
   m.set_type(MetricType::METRIC_TYPE_COUNTER);
   m.set_unit(MetricUnit::METRIC_UNIT_COUNT);
   m.set_value("1");
   (*m.mutable_labels())[metrics::kEncryptionTypeLabel] =
-      GetEncryptionKeyType(key_info);
+      GetEncryptionKeyType(key);
   (*m.mutable_labels())[metrics::kApplicationLabel] = GetApplication(request);
   (*m.mutable_labels())[metrics::kMatchKeyFormatLabel] =
       GetMatchKeyFormat(request);
@@ -998,7 +1044,7 @@ Metric CreateKeyFetchingCountMetric(const MatchRequest& request,
 }
 
 Metric CreateKeyFetchingLatencyMetric(const MatchRequest& request,
-                                      const EncryptionKeyInfo& key_info,
+                                      const EncryptionKey& key,
                                       absl::Duration latency) {
   Metric m;
   m.set_name(metrics::kKeyFetchingRequestLatencyMetricName);
@@ -1006,7 +1052,7 @@ Metric CreateKeyFetchingLatencyMetric(const MatchRequest& request,
   m.set_unit(MetricUnit::METRIC_UNIT_MILLISECONDS);
   m.set_value(absl::StrCat(absl::ToInt64Milliseconds(latency)));
   (*m.mutable_labels())[metrics::kEncryptionTypeLabel] =
-      GetEncryptionKeyType(key_info);
+      GetEncryptionKeyType(key);
   (*m.mutable_labels())[metrics::kApplicationLabel] = GetApplication(request);
   (*m.mutable_labels())[metrics::kMatchKeyFormatLabel] =
       GetMatchKeyFormat(request);
@@ -1014,7 +1060,7 @@ Metric CreateKeyFetchingLatencyMetric(const MatchRequest& request,
 }
 
 Metric CreateKeyFetchingErrorCountMetric(const MatchRequest& request,
-                                         const EncryptionKeyInfo& key_info,
+                                         const EncryptionKey& key,
                                          const absl::Status& status) {
   Metric m;
   m.set_name(metrics::kKeyFetchingRequestErrorCountMetricName);
@@ -1022,7 +1068,7 @@ Metric CreateKeyFetchingErrorCountMetric(const MatchRequest& request,
   m.set_unit(MetricUnit::METRIC_UNIT_COUNT);
   m.set_value("1");
   (*m.mutable_labels())[metrics::kEncryptionTypeLabel] =
-      GetEncryptionKeyType(key_info);
+      GetEncryptionKeyType(key);
   (*m.mutable_labels())[metrics::kApplicationLabel] = GetApplication(request);
   (*m.mutable_labels())[metrics::kMatchKeyFormatLabel] =
       GetMatchKeyFormat(request);
@@ -1052,6 +1098,106 @@ void AddCountryCodeHint(absl::string_view country_code, int data_records_index,
   if (std::optional<std::string> hint = ToPhoneCountryCodeHint(country_code)) {
     hints.emplace(data_records_index, *std::move(hint));
   }
+}
+
+DecryptedUserDataFormat ToDecryptedUserDataFormat(UserDataFormat format) {
+  switch (format) {
+    case UserDataFormat::kHashed:
+      return backend::DECRYPTED_USER_DATA_FORMAT_HASHED;
+    case UserDataFormat::kUnhashed:
+      return backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT;
+    case UserDataFormat::kUnknown:
+      return backend::DECRYPTED_USER_DATA_FORMAT_UNKNOWN;
+  }
+  return backend::DECRYPTED_USER_DATA_FORMAT_UNSPECIFIED;
+}
+
+backend::NormalizationOutcome ToProtoNormalizationOutcome(
+    NormalizationOutcome outcome) {
+  switch (outcome) {
+    case NormalizationOutcome::kNormalizedModified:
+      return backend::NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED;
+    case NormalizationOutcome::kNormalizedUnchanged:
+      return backend::NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED;
+    case NormalizationOutcome::kFallbackUnnormalized:
+      return backend::NORMALIZATION_OUTCOME_FALLBACK_UNNORMALIZED;
+  }
+  return backend::NORMALIZATION_OUTCOME_UNSPECIFIED;
+}
+
+// Populates `MatchedFieldInfo::user_data_diagnostics` on `matched_key` from
+// `diagnostics` (1 element for a single field, or 4 elements in
+// [first_name, last_name, country_code, zip_code] order for a composite
+// address).
+absl::Status SetUserDataDiagnostics(
+    std::vector<UserDataDiagnostics> diagnostics, MatchedKey& matched_key) {
+  if (matched_key.field_info_case() == MatchedKey::kField) {
+    if (diagnostics.size() != 1) {
+      return Status(Error::INTERNAL_ERROR,
+                    "Expected 1 diagnostics entry for single field.");
+    }
+    *matched_key.mutable_field()
+         ->mutable_matched_field_info()
+         ->mutable_user_data_diagnostics() = std::move(diagnostics[0]);
+    return absl::OkStatus();
+  }
+  if (matched_key.field_info_case() == MatchedKey::kCompositeField) {
+    if (diagnostics.size() != kAddressFieldSize) {
+      return Status(Error::INTERNAL_ERROR,
+                    "Expected 4 diagnostics entries for composite address.");
+    }
+    MatchedCompositeField* composite = matched_key.mutable_composite_field();
+    for (int i = 0; i < composite->matched_field_info_size(); ++i) {
+      MatchedFieldInfo* info = composite->mutable_matched_field_info(i);
+      size_t idx;
+      ASSIGN_OR_RETURN(idx, GetAddressFieldIndex(info->field_type()));
+      if (diagnostics[idx].has_decrypted_user_data_format() ||
+          diagnostics[idx].has_normalization_metadata()) {
+        *info->mutable_user_data_diagnostics() = std::move(diagnostics[idx]);
+      }
+    }
+    return absl::OkStatus();
+  }
+  return Status(Error::INTERNAL_ERROR,
+                "Unexpected matched_key type for user_data_diagnostics.");
+}
+
+// Resizes `diagnostics` to `kAddressFieldSize` entries in
+// [first_name, last_name, country_code, zip_code] order and populates
+// `decrypted_user_data_format` on first and last name.
+void SetCompositeAddressDecryptedUserDataFormat(
+    UserDataFormat detected_format,
+    std::vector<UserDataDiagnostics>& diagnostics) {
+  diagnostics.assign(kAddressFieldSize, {});
+  const DecryptedUserDataFormat proto_format =
+      ToDecryptedUserDataFormat(detected_format);
+  diagnostics[kAddressFirstNameIndex].set_decrypted_user_data_format(
+      proto_format);
+  diagnostics[kAddressLastNameIndex].set_decrypted_user_data_format(
+      proto_format);
+}
+
+// Populates `normalization_outcome` on `diagnostics` in
+// [first_name, last_name, country_code, zip_code] order. Returns an error if
+// `diagnostics` does not have `kAddressFieldSize` entries.
+absl::Status SetCompositeAddressNormalizationOutcomes(
+    const CompositeAddressNormalizationOutcomes& outcomes,
+    std::vector<UserDataDiagnostics>& diagnostics) {
+  if (diagnostics.size() != kAddressFieldSize) {
+    return Status(Error::INTERNAL_ERROR,
+                  "Expected 4 diagnostics entries for composite address.");
+  }
+  for (const auto& [idx, outcome] : {
+           std::pair{kAddressFirstNameIndex, outcomes.first_name},
+           std::pair{kAddressLastNameIndex, outcomes.last_name},
+           std::pair{kAddressCountryCodeIndex, outcomes.country_code},
+           std::pair{kAddressZipCodeIndex, outcomes.zip_code},
+       }) {
+    diagnostics[idx]
+        .mutable_normalization_metadata()
+        ->set_normalization_outcome(ToProtoNormalizationOutcome(outcome));
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -1135,10 +1281,10 @@ void KmsEncryptedMatchTask::Match(
                  "key_group_start_times for group %d: %s", i,
                  absl::FormatTime(state->key_group_start_times[i]));
       }
-      metrics::PutMetric(state->match_context.logger, metric_client_,
-                         metric_namespace_,
-                         CreateKeyFetchingCountMetric(
-                             *state->match_context.request, *core_key_info));
+      metrics::PutMetric(
+          state->match_context.logger, metric_client_, metric_namespace_,
+          CreateKeyFetchingCountMetric(*state->match_context.request,
+                                       *key_group.key_info));
     }
 
     crypto_client->GetCryptoKey(key_context);
@@ -1226,14 +1372,15 @@ KmsEncryptedMatchTask::DecryptKeysInGroup(
 absl::StatusOr<std::string> KmsEncryptedMatchTask::NormalizeAndHashSingleField(
     FieldType field_type, absl::string_view decrypted_value,
     std::optional<absl::string_view> country_code_hint,
-    const backend::UserDataNormalizerOptions& normalizer_options) const {
+    const backend::UserDataNormalizerOptions& normalizer_options,
+    NormalizationOutcome* outcome) const {
   if (field_type == FieldType::FIELD_TYPE_EMAIL) {
-    return user_data_normalizer_.NormalizeAndHashEmail(decrypted_value,
-                                                       normalizer_options);
+    return user_data_normalizer_.NormalizeAndHashEmail(
+        decrypted_value, normalizer_options, outcome);
   }
   if (field_type == FieldType::FIELD_TYPE_PHONE) {
     return user_data_normalizer_.NormalizeAndHashPhoneNumber(
-        decrypted_value, country_code_hint, normalizer_options);
+        decrypted_value, country_code_hint, normalizer_options, outcome);
   }
   return Status(
       Error::INVALID_MATCH_KEY_FIELD,
@@ -1244,7 +1391,11 @@ absl::StatusOr<KmsEncryptedMatchTask::KeyLookupResult>
 KmsEncryptedMatchTask::ProcessSingleField(
     const EncryptedMatchKey& key, absl::string_view decrypted_val,
     const CryptoKeyInterface& crypto_key, const MatchRequest& request,
-    std::optional<absl::string_view> country_code_hint) const {
+    absl::string_view encryption_type,
+    const std::shared_ptr<LoggerInterface>& logger,
+    std::optional<absl::string_view> country_code_hint,
+    std::vector<UserDataDiagnostics>& diagnostics_out) const {
+  diagnostics_out.clear();
   const KeyIndex& idx = key.key_index;
 
   // Build Lookup Record
@@ -1258,24 +1409,45 @@ KmsEncryptedMatchTask::ProcessSingleField(
   std::string decrypted_value;
   bool should_normalize = false;
   const FieldType field_type = original_key.field().type();
+  absl::string_view pii_field_type;
   if (request.match_request_options()
           .enable_encrypted_plaintext_pii_auto_detection() &&
       (field_type == FieldType::FIELD_TYPE_EMAIL ||
        field_type == FieldType::FIELD_TYPE_PHONE)) {
+    pii_field_type = (field_type == FieldType::FIELD_TYPE_EMAIL)
+                         ? metrics::kPiiFieldTypeEmail
+                         : metrics::kPiiFieldTypePhone;
     UserDataFormat format;
     ASSIGN_OR_RETURN(format, user_data_detector_.DetectSingleField(
                                  field_type, decrypted_val));
+    RecordPiiCounterMetric(
+        logger, metrics::kPiiFormatDetectionCountMetricName,
+        GetApplication(request), encryption_type, pii_field_type,
+        metrics::kDetectedFormatLabel, GetDetectedFormatLabel(format));
+    diagnostics_out.assign(1, {});
+    diagnostics_out.front().set_decrypted_user_data_format(
+        ToDecryptedUserDataFormat(format));
     should_normalize = (format != UserDataFormat::kHashed);
   }
   if (should_normalize) {
     // A value that is not detected as hashed (plaintext or unknown format) is
     // normalized on a best-effort basis and hashed. Lookup Service expects
     // encrypted hashes, so the hash is then encrypted with the group's key.
+    NormalizationOutcome outcome;
     ASSIGN_OR_RETURN(
         decrypted_value,
         NormalizeAndHashSingleField(
             field_type, decrypted_val, country_code_hint,
-            request.match_request_options().user_data_normalizer_options()));
+            request.match_request_options().user_data_normalizer_options(),
+            &outcome));
+    RecordPiiCounterMetric(
+        logger, metrics::kPlaintextPiiNormalizationCountMetricName,
+        GetApplication(request), encryption_type, pii_field_type,
+        metrics::kNormalizationOutcomeLabel,
+        GetNormalizationOutcomeLabel(outcome));
+    diagnostics_out.front()
+        .mutable_normalization_metadata()
+        ->set_normalization_outcome(ToProtoNormalizationOutcome(outcome));
     ASSIGN_OR_RETURN(encrypted_hash, EncryptHash(decrypted_value, crypto_key));
     base64_encrypted_value = encrypted_hash;
   } else {
@@ -1299,7 +1471,10 @@ KmsEncryptedMatchTask::ProcessCompositeField(
     absl::Span<const std::pair<backend::FieldType, absl::string_view>>
         decrypted_fields,
     const KeyIndex& key_index, const CryptoKeyInterface& crypto_key,
-    const MatchRequest& request) const {
+    const MatchRequest& request, absl::string_view encryption_type,
+    const std::shared_ptr<LoggerInterface>& logger,
+    std::vector<UserDataDiagnostics>& diagnostics_out) const {
+  diagnostics_out.clear();
   const CompositeField& composite_field =
       request.data_records(key_index.data_records_index)
           .match_keys(key_index.match_keys_index)
@@ -1309,14 +1484,23 @@ KmsEncryptedMatchTask::ProcessCompositeField(
   RETURN_IF_ERROR(ReconstructAddressParts(decrypted_fields, composite_field,
                                           decrypted_parts));
 
-  bool are_names_in_plaintext = false;
+  std::optional<UserDataFormat> detected_format;
   if (request.match_request_options()
           .enable_encrypted_plaintext_pii_auto_detection()) {
     UserDataFormat format;
     ASSIGN_OR_RETURN(
         format, user_data_detector_.DetectCompositeAddress(decrypted_parts));
-    are_names_in_plaintext = (format != UserDataFormat::kHashed);
+    RecordPiiCounterMetric(
+        logger, metrics::kPiiFormatDetectionCountMetricName,
+        GetApplication(request), encryption_type, metrics::kPiiFieldTypeAddress,
+        metrics::kDetectedFormatLabel, GetDetectedFormatLabel(format));
+    detected_format = format;
+    SetCompositeAddressDecryptedUserDataFormat(*detected_format,
+                                              diagnostics_out);
   }
+  const bool are_names_in_plaintext =
+      detected_format.has_value() &&
+      *detected_format != UserDataFormat::kHashed;
 
   // Save decrypted values to generate the decrypted match response later. An
   // address that was normalized is saved with its hashed names and normalized
@@ -1328,11 +1512,38 @@ KmsEncryptedMatchTask::ProcessCompositeField(
     // normalize and hash first and last names. Country and zip code are only
     // normalized, not hashed since they are not hashed in the input.
     // Normalization is best-effort.
+    CompositeAddressNormalizationOutcomes normalization_outcomes;
     ASSIGN_OR_RETURN(
         result.decrypted_values,
         user_data_normalizer_.NormalizeAndHashCompositeAddress(
             decrypted_parts,
-            request.match_request_options().user_data_normalizer_options()));
+            request.match_request_options().user_data_normalizer_options(),
+            &normalization_outcomes));
+    const absl::string_view application = GetApplication(request);
+    for (const auto& [field_type_label, outcome] : {
+             std::pair{metrics::kPiiFieldTypeFirstName,
+                       normalization_outcomes.first_name},
+             std::pair{metrics::kPiiFieldTypeLastName,
+                       normalization_outcomes.last_name},
+             std::pair{metrics::kPiiFieldTypeCountryCode,
+                       normalization_outcomes.country_code},
+             std::pair{metrics::kPiiFieldTypeZipCode,
+                       normalization_outcomes.zip_code},
+         }) {
+      RecordPiiCounterMetric(
+          logger, metrics::kPlaintextPiiNormalizationCountMetricName,
+          application, encryption_type, field_type_label,
+          metrics::kNormalizationOutcomeLabel,
+          GetNormalizationOutcomeLabel(outcome));
+    }
+    if (absl::Status status = SetCompositeAddressNormalizationOutcomes(
+            normalization_outcomes, diagnostics_out);
+        !status.ok()) {
+      // Populating diagnostics is best-effort. Log the error but don't fail.
+      LOG_ERROR(*logger,
+                "Failed to set composite address normalization outcomes: %v",
+                status);
+    }
   } else {
     // When names are already hashed (or auto-detection is disabled), the
     // match response (result.decrypted_values) keeps the decrypted parts as-is,
@@ -1366,6 +1577,8 @@ void KmsEncryptedMatchTask::ProcessDeferredPhones(
     absl::Span<const DeferredPhone> deferred_phones,
     const absl::flat_hash_map<int, std::string>& country_code_hints,
     const CryptoKeyInterface& crypto_key, const MatchRequest& request,
+    absl::string_view encryption_type,
+    const std::shared_ptr<LoggerInterface>& logger,
     backend::LookupServiceRequest& lookup_request,
     std::vector<KeyOutcome>& outcomes) const {
   for (const DeferredPhone& phone : deferred_phones) {
@@ -1375,14 +1588,18 @@ void KmsEncryptedMatchTask::ProcessDeferredPhones(
         it != country_code_hints.end()) {
       hint = it->second;
     }
-    absl::StatusOr<KeyLookupResult> result = ProcessSingleField(
-        *phone.key, phone.decrypted_val, crypto_key, request, hint);
+    std::vector<UserDataDiagnostics> diagnostics;
+    absl::StatusOr<KeyLookupResult> result =
+        ProcessSingleField(*phone.key, phone.decrypted_val, crypto_key, request,
+                           encryption_type, logger, hint, diagnostics);
     if (!result.ok()) {
-      outcomes.push_back({idx, ToErrorReason(result.status()), {}});
+      outcomes.push_back(
+          {idx, ToErrorReason(result.status()), {}, std::move(diagnostics)});
     } else {
       lookup_request.add_data_records()->Swap(&result->lookup_record);
-      outcomes.push_back(
-          {idx, std::nullopt, std::move(result->decrypted_values)});
+      outcomes.push_back({idx, std::nullopt,
+                          std::move(result->decrypted_values),
+                          std::move(diagnostics)});
     }
   }
 }
@@ -1425,6 +1642,11 @@ KmsEncryptedMatchTask::CreateLookupRequest(
   std::vector<KeyOutcome> outcomes;
   outcomes.reserve(keys.size());
 
+  const absl::string_view encryption_type =
+      encrypted_match_keys_group.key_info != nullptr
+          ? GetEncryptionKeyType(*encrypted_match_keys_group.key_info)
+          : metrics::kUnset;
+
   // Iterate through keys and build request. This only reads the request
   // (which is not modified during the match) and writes local state, so it
   // runs without the lock, and the normalization, hashing and encryption of
@@ -1454,7 +1676,7 @@ KmsEncryptedMatchTask::CreateLookupRequest(
     if (original_key.field_info_case() == MatchKey::kCompositeField &&
         !valid_subkey_count) {
       outcomes.push_back(
-          {key_index, backend::ERROR_REASON_INVALID_MATCH_KEY_FIELD, {}});
+          {key_index, backend::ERROR_REASON_INVALID_MATCH_KEY_FIELD, {}, {}});
       i += subkey_count;
       continue;
     }
@@ -1468,11 +1690,12 @@ KmsEncryptedMatchTask::CreateLookupRequest(
     if (auto error_reason = CheckDecryptionError(
             sub_keys, sub_results, state.match_context.logger.get());
         error_reason.has_value()) {
-      outcomes.push_back({key_index, *error_reason, {}});
+      outcomes.push_back({key_index, *error_reason, {}, {}});
       i += subkey_count;
       continue;
     }
 
+    std::vector<UserDataDiagnostics> diagnostics;
     absl::StatusOr<KeyLookupResult> result;
     if (original_key.field_info_case() == MatchKey::kField) {
       if (country_code_hints.has_value() &&
@@ -1481,15 +1704,18 @@ KmsEncryptedMatchTask::CreateLookupRequest(
         i += subkey_count;
         continue;
       }
-      result = ProcessSingleField(sub_keys.front(), *sub_results.front(),
-                                  crypto_key, request);
+      result = ProcessSingleField(
+          sub_keys.front(), *sub_results.front(), crypto_key, request,
+          encryption_type, state.match_context.logger,
+          /*country_code_hint=*/std::nullopt, diagnostics);
     } else if (original_key.field_info_case() == MatchKey::kCompositeField) {
       auto decrypted_fields_or = ExtractDecryptedFields(sub_keys, sub_results);
       if (!decrypted_fields_or.ok()) {
         result = decrypted_fields_or.status();
       } else {
-        result = ProcessCompositeField(*decrypted_fields_or, key_index,
-                                       crypto_key, request);
+        result = ProcessCompositeField(
+            *decrypted_fields_or, key_index, crypto_key, request,
+            encryption_type, state.match_context.logger, diagnostics);
         if (result.ok() && country_code_hints.has_value() &&
             result->decrypted_values.size() > kAddressCountryCodeIndex) {
           AddCountryCodeHint(result->decrypted_values[kAddressCountryCodeIndex],
@@ -1502,11 +1728,13 @@ KmsEncryptedMatchTask::CreateLookupRequest(
     }
 
     if (!result.ok()) {
-      outcomes.push_back({key_index, ToErrorReason(result.status()), {}});
+      outcomes.push_back({key_index, ToErrorReason(result.status()), {},
+                          std::move(diagnostics)});
     } else {
       lookup_request->add_data_records()->Swap(&result->lookup_record);
-      outcomes.push_back(
-          {key_index, std::nullopt, std::move(result->decrypted_values)});
+      outcomes.push_back({key_index, std::nullopt,
+                          std::move(result->decrypted_values),
+                          std::move(diagnostics)});
     }
 
     // Move to the next key group.
@@ -1515,7 +1743,8 @@ KmsEncryptedMatchTask::CreateLookupRequest(
 
   if (!deferred_phones.empty()) {
     ProcessDeferredPhones(deferred_phones, *country_code_hints, crypto_key,
-                          request, *lookup_request, outcomes);
+                          request, encryption_type, state.match_context.logger,
+                          *lookup_request, outcomes);
   }
 
   // Apply the outcomes to the shared response and decrypted values.
@@ -1542,6 +1771,16 @@ KmsEncryptedMatchTask::CreateLookupRequest(
                               [key_index.match_keys_index] =
             std::move(outcome.decrypted_values);
       }
+      if (!outcome.user_data_diagnostics.empty()) {
+        if (absl::Status diagnostics_status = SetUserDataDiagnostics(
+                std::move(outcome.user_data_diagnostics), *matched_key);
+            !diagnostics_status.ok()) {
+          // Populating diagnostics is best-effort; log and continue.
+          LOG_ERROR(*state.match_context.logger,
+                    "Failed to set user data diagnostics: %v",
+                    diagnostics_status);
+        }
+      }
     }
   }
 
@@ -1554,6 +1793,21 @@ KmsEncryptedMatchTask::CreateLookupRequest(
   lookup_request->set_application(request.application());
 
   return lookup_request;
+}
+
+void KmsEncryptedMatchTask::RecordPiiCounterMetric(
+    const std::shared_ptr<LoggerInterface>& logger,
+    absl::string_view metric_name, absl::string_view application,
+    absl::string_view encryption_type, absl::string_view pii_field_type,
+    absl::string_view outcome_label, absl::string_view outcome_value) const {
+  if (metric_client_ == nullptr) {
+    return;
+  }
+  metrics::PutMetric(
+      logger, metric_client_, metric_namespace_,
+      CreatePiiCounterMetric(metric_name, application, encryption_type,
+                             pii_field_type, outcome_label, outcome_value,
+                             /*count=*/1));
 }
 
 void KmsEncryptedMatchTask::OnGroupCryptoKeyReady(
@@ -1573,13 +1827,13 @@ void KmsEncryptedMatchTask::OnGroupCryptoKeyReady(
     metrics::PutMetric(
         state->match_context.logger, metric_client_, metric_namespace_,
         CreateKeyFetchingLatencyMetric(*state->match_context.request,
-                                       *key_context.request, latency));
+                                       *group.key_info, latency));
 
     if (!key_context.status.ok()) {
       metrics::PutMetric(
           state->match_context.logger, metric_client_, metric_namespace_,
           CreateKeyFetchingErrorCountMetric(*state->match_context.request,
-                                            *key_context.request,
+                                            *group.key_info,
                                             key_context.status));
     }
   }

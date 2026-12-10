@@ -28,7 +28,7 @@ import org.testcontainers.utility.MountableFile;
 public final class CloudFunctionEmulator extends TestingContainer<CloudFunctionEmulator> {
 
   private static final String INVOKER_JAR_FILENAME = "processed_java-function-invoker-1.4.3.jar";
-  private static final String INVOKER_JAR_PATH = "external/rules_jvm_external~~maven~maven/"
+  private static final String INVOKER_JAR_PATH = "../rules_jvm_external++maven+maven/"
       + "com/google/cloud/functions/invoker/java-function-invoker/1.4.3/"
       + INVOKER_JAR_FILENAME;
   private static final int INVOKER_PORT = 8080; // default port for the invoker process

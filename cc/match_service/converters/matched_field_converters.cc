@@ -20,6 +20,7 @@
 #include "cc/match_service/converters/error_reason_converters.h"
 #include "cc/match_service/converters/field_type_converters.h"
 #include "cc/match_service/converters/status_converters.h"
+#include "cc/match_service/converters/user_data_diagnostics_converters.h"
 #include "protos/match_service/api/v1/match_service.pb.h"
 #include "protos/match_service/backend/match_service.pb.h"
 
@@ -239,6 +240,11 @@ absl::Status ToBackend(const api::v1::MatchedFieldInfo& in,
         ToBackend(in.gtag_metadata(), *out.mutable_gtag_metadata()));
   }
 
+  if (in.has_user_data_diagnostics()) {
+    RETURN_IF_ERROR(ToBackend(in.user_data_diagnostics(),
+                              *out.mutable_user_data_diagnostics()));
+  }
+
   return absl::OkStatus();
 }
 
@@ -254,6 +260,11 @@ absl::Status ToApi(const backend::MatchedFieldInfo& in,
 
   if (in.has_gtag_metadata()) {
     RETURN_IF_ERROR(ToApi(in.gtag_metadata(), *out.mutable_gtag_metadata()));
+  }
+
+  if (in.has_user_data_diagnostics()) {
+    RETURN_IF_ERROR(ToApi(in.user_data_diagnostics(),
+                          *out.mutable_user_data_diagnostics()));
   }
 
   return absl::OkStatus();

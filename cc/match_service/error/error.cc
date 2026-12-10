@@ -273,6 +273,12 @@ ExternalError::Reason ToExternalErrorReason(
       return ExternalError::CUSTOMER_QUOTA_EXCEEDED;
     case backend::Error::CUSTOMER_KEY_PERMISSION_DENIED:
       return ExternalError::CUSTOMER_KEY_PERMISSION_DENIED;
+    // Field-level only; this mapping has no effect (see function comment).
+    case backend::Error::INVALID_KEK:
+    case backend::Error::WIP_AUTH_FAILED:
+    case backend::Error::KEK_PERMISSION_DENIED:
+    case backend::Error::AWS_AUTH_FAILED:
+      return ExternalError::INTERNAL_ERROR;
   }
   // Exhaustive switch, should never reach here.
   LOG_ERROR(GlobalLogger(),

@@ -168,6 +168,13 @@ ExecutionResult MarkedDataTable::FinalizeUpdate() noexcept {
     num_keys_removed = RemoveUnmatchedDataEntries(GetPendingDatasetId());
   }
 
+  // kShardedArena already purges jemalloc inside
+  // RemoveUnmatchedVersionsAndCompact(); purge here for non-sharded modes so
+  // transient load buffers are returned to the OS after every refresh.
+  if (data_table_.storage_mode() != DataTableStorageMode::kShardedArena) {
+    MarkedDataTableStorage::PurgeUnusedMemory();
+  }
+
   {  // Write-locked scope
     absl::WriterMutexLock dataset_id_lock(&dataset_id_mutex_);
     dataset_id_ = pending_dataset_id_;
@@ -203,6 +210,10 @@ ExecutionResult MarkedDataTable::CancelUpdate() noexcept {
                             update_state_.load())));
     return result;
   }
+
+  // Purge any transient load buffers allocated across worker arenas during the
+  // aborted update so they are returned to the OS immediately.
+  MarkedDataTableStorage::PurgeUnusedMemory();
 
   SCP_INFO(
       kComponentName, kZeroUuid,

@@ -307,6 +307,9 @@ void PurgeUnusedJemallocPages() noexcept {
   if (mallctl == nullptr) {
     return;
   }
+  // Flush the calling thread's tcache first so recently freed objects are
+  // returned to their arena before purging dirty/muzzy pages back to the OS.
+  mallctl("thread.tcache.flush", nullptr, nullptr, nullptr, 0);
   // 4096 is MALLCTL_ARENAS_ALL in jemalloc 5.x, which purges unused
   // dirty/muzzy pages across all initialized jemalloc arenas. Fall back to
   // arena.<narenas>.purge if unsupported.
@@ -1001,13 +1004,18 @@ uint64_t MarkedDataTableStorage::RemoveUnmatchedVersionsAndCompact(
         const size_t min_slabs =
             (live_entry_bytes + kEntryArenaMaxSlabSize - 1) /
             kEntryArenaMaxSlabSize;
-        // Trim the tail slab in-place whenever dead bytes are zero, slab-end
-        // waste is within 1/64 of live bytes, and the slab count is within 5 of
-        // the minimum 128 KiB slab count (which covers the 5 small exponential
-        // ramp-up slabs on initial load). Otherwise compact surviving entries
-        // into a fresh EntryArena.
-        if (shard.arena.DeadBytes() == 0 &&
-            shard.arena.SlabEndWasteBytes() * 64 <= live_entry_bytes &&
+        // Trim the tail slab in-place whenever combined dead bytes and
+        // slab-end waste are within 1/64 of live bytes and the slab count is
+        // within 5 of the minimum 128 KiB slab count (which covers the 5 small
+        // exponential ramp-up slabs on initial load). Otherwise compact
+        // surviving entries into a fresh EntryArena.
+        //
+        // Tolerating up to 1/64 dead bytes avoids full shard-wide arena
+        // reallocations on routine refreshes with tiny key churn (~0.01%),
+        // preventing repeated jemalloc slab churn and steady-state RSS creep
+        // while keeping total arena overhead bounded.
+        if ((shard.arena.DeadBytes() + shard.arena.SlabEndWasteBytes()) * 64 <=
+                live_entry_bytes &&
             shard.arena.NumSlabs() <= min_slabs + 5) {
           const size_t allocated_before = shard.arena.TotalAllocatedSlabBytes();
           shard.arena.TrimTailSlab();
@@ -1051,10 +1059,14 @@ uint64_t MarkedDataTableStorage::RemoveUnmatchedVersionsAndCompact(
     }
   }
 
-  if (shards_with_freed_slabs % kPurgeJemallocEveryNShards != 0) {
-    PurgeUnusedJemallocPages();
-  }
+  // Always purge at the end of a refresh pass, so transient buffers allocated
+  // across worker arenas during data loading are returned to the OS.
+  PurgeUnusedJemallocPages();
   return num_removed;
+}
+
+void MarkedDataTableStorage::PurgeUnusedMemory() noexcept {
+  PurgeUnusedJemallocPages();
 }
 
 ExecutionResult MarkedDataTableStorage::Erase(absl::string_view key) noexcept {

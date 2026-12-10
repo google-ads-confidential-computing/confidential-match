@@ -4853,5 +4853,1608 @@ TEST_F(KmsEncryptedMatchTaskTest,
                 .field_value(),
             "hashed_bob");
 }
+
+std::string FindCounterMetricValue(
+    const std::vector<google::cmrt::sdk::metric_service::v1::Metric>& metrics,
+    absl::string_view name, absl::string_view encryption_type,
+    absl::string_view pii_field_type, absl::string_view label_key,
+    absl::string_view label_val) {
+  int64_t total = 0;
+  bool found = false;
+  for (const auto& m : metrics) {
+    const auto has_label = [&](absl::string_view k, absl::string_view v) {
+      auto it = m.labels().find(k);
+      return it != m.labels().end() && it->second == v;
+    };
+    if (m.name() == name && has_label("Application", "APPLICATION_ECL") &&
+        has_label("EncryptionType", encryption_type) &&
+        has_label("PiiFieldType", pii_field_type) &&
+        has_label(label_key, label_val)) {
+      EXPECT_EQ(m.type(), google::cmrt::sdk::metric_service::v1::MetricType::
+                              METRIC_TYPE_COUNTER);
+      EXPECT_EQ(
+          m.unit(),
+          google::cmrt::sdk::metric_service::v1::MetricUnit::METRIC_UNIT_COUNT);
+      int64_t val = 0;
+      EXPECT_TRUE(absl::SimpleAtoi(m.value(), &val));
+      total += val;
+      found = true;
+    }
+  }
+  return found ? absl::StrCat(total) : "";
+}
+
+class KmsEncryptedMatchTaskMetricsTest : public KmsEncryptedMatchTaskTest {
+ protected:
+  std::vector<google::cmrt::sdk::metric_service::v1::Metric>
+  RunMatchAndCollectMetrics(std::shared_ptr<MatchRequest> request) {
+    google::scp::cpio::MockMetricClient mock_metric_client;
+    KmsEncryptedMatchTask task_with_metrics(
+        mock_lookup_service_client_.get(), mock_aead_crypto_client_.get(),
+        mock_hasher_.get(), mock_hybrid_crypto_client_.get(),
+        PrivateKeyEndpoints(), &mock_metric_client, "test_namespace");
+
+    std::vector<google::cmrt::sdk::metric_service::v1::Metric>
+        recorded_metrics;
+    EXPECT_CALL(mock_metric_client, PutMetrics)
+        .Times(AnyNumber())
+        .WillRepeatedly([&](auto& ctx) {
+          ctx.result = scp::core::SuccessExecutionResult();
+          for (const auto& metric : ctx.request->metrics()) {
+            recorded_metrics.push_back(metric);
+          }
+          ctx.Finish();
+        });
+
+    AsyncContext<MatchRequest, MatchResponse> context(logger_);
+    context.request = std::move(request);
+    absl::Notification finished;
+    context.callback = [&](auto& ctx) {
+      EXPECT_THAT(ctx.status, IsOk());
+      finished.Notify();
+    };
+    task_with_metrics.Match(context);
+    finished.WaitForNotification();
+    return recorded_metrics;
+  }
+};
+
+TEST_F(KmsEncryptedMatchTaskMetricsTest,
+       RecordsPiiFormatDetectionAndNormalizationMetricsForSingleFields) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "Y2lwaGVyX2hhc2hlZF9lbWFpbA=="
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "Y2lwaGVyX3BsYWludGV4dF9lbWFpbA=="
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "Y2lwaGVyX3BsYWludGV4dF9lbWFpbF8y"
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_PHONE
+              value: "Y2lwaGVyX3BsYWludGV4dF9waG9uZQ=="
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "Y2lwaGVyX3Vua25vd25fZW1haWw="
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce(
+          Invoke([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); }));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_hashed_email"))
+      .WillOnce(Return(std::string(kHashedValue)));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_plaintext_email"))
+      .WillOnce(Return("John.Doe@Example.com"));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_plaintext_email_2"))
+      .WillOnce(Return("Jane.Roe@Example.com"));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_plaintext_phone"))
+      .WillOnce(Return("+16502530000"));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_unknown_email"))
+      .WillOnce(Return("not-an-email"));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john.doe@example.com"))
+      .WillOnce(Return("hashed_email"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("jane.roe@example.com"))
+      .WillOnce(Return("hashed_email_2"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("+16502530000"))
+      .WillOnce(Return("hashed_phone"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("not-an-email"))
+      .WillOnce(Return("hashed_unknown"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_email")).WillOnce(Return("enc_email"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_email_2"))
+      .WillOnce(Return("enc_email_2"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_phone")).WillOnce(Return("enc_phone"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_unknown"))
+      .WillOnce(Return("enc_unknown"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce(Invoke(
+          [](auto& ctx) { MockLookupSuccess(LookupServiceResponse(), ctx); }));
+
+  std::vector<google::cmrt::sdk::metric_service::v1::Metric> recorded_metrics =
+      RunMatchAndCollectMetrics(request);
+
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "WRAPPED_KEY", "EMAIL", "DetectedFormat", "HASHED"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "WRAPPED_KEY", "EMAIL", "DetectedFormat", "PLAINTEXT"),
+            "2");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "WRAPPED_KEY", "EMAIL", "DetectedFormat", "UNKNOWN"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "WRAPPED_KEY", "PHONE", "DetectedFormat", "PLAINTEXT"),
+            "1");
+
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "WRAPPED_KEY", "EMAIL", "NormalizationOutcome",
+                "NORMALIZED_MODIFIED"),
+            "2");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "WRAPPED_KEY", "EMAIL", "NormalizationOutcome",
+                "FALLBACK_UNNORMALIZED"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "WRAPPED_KEY", "PHONE", "NormalizationOutcome",
+                "NORMALIZED_UNCHANGED"),
+            "1");
+}
+
+TEST_F(KmsEncryptedMatchTaskMetricsTest,
+       RecordsPiiFormatDetectionAndNormalizationMetricsForCompositeAddress) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        encryption_key { coordinator_key { key_id: "coord_key_1" } }
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        data_records {
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "Y2lwaGVyX2hhc2hlZF9maXJzdA=="
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "Y2lwaGVyX2hhc2hlZF9sYXN0"
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "94043" }
+            }
+          }
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "Y2lwaGVyX3Jhd19maXJzdA=="
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "Y2lwaGVyX3Jhd19sYXN0"
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "94043" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_hybrid_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce(
+          Invoke([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); }));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_hashed_first"))
+      .WillOnce(Return(std::string(kHashedValue)));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_hashed_last"))
+      .WillOnce(Return(std::string(kHashedValue)));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_raw_first")).WillOnce(Return("John"));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_raw_last")).WillOnce(Return("doe"));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return("hashed_first"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_last"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash(absl::StrCat(
+                                 kHashedValue, kHashedValue, "us94043")))
+      .WillOnce(Return("addr_hash_1"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_firsthashed_lastus94043"))
+      .WillOnce(Return("addr_hash_2"));
+  EXPECT_CALL(*mock_key, Encrypt("addr_hash_1")).WillOnce(Return("enc_addr_1"));
+  EXPECT_CALL(*mock_key, Encrypt("addr_hash_2")).WillOnce(Return("enc_addr_2"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce(Invoke(
+          [](auto& ctx) { MockLookupSuccess(LookupServiceResponse(), ctx); }));
+
+  std::vector<google::cmrt::sdk::metric_service::v1::Metric> recorded_metrics =
+      RunMatchAndCollectMetrics(request);
+
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "COORDINATOR_KEY", "ADDRESS", "DetectedFormat", "HASHED"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "COORDINATOR_KEY", "ADDRESS", "DetectedFormat", "PLAINTEXT"),
+            "1");
+
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "COORDINATOR_KEY", "FIRST_NAME", "NormalizationOutcome",
+                "NORMALIZED_MODIFIED"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "COORDINATOR_KEY", "LAST_NAME", "NormalizationOutcome",
+                "NORMALIZED_UNCHANGED"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "COORDINATOR_KEY", "COUNTRY_CODE", "NormalizationOutcome",
+                "NORMALIZED_MODIFIED"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "COORDINATOR_KEY", "ZIP_CODE", "NormalizationOutcome",
+                "NORMALIZED_UNCHANGED"),
+            "1");
+
+  // Confirm normalization metrics are only emitted for the 4 subfields of the
+  // plaintext address and not for the hashed address.
+  int normalization_metric_count = 0;
+  for (const auto& m : recorded_metrics) {
+    if (m.name() == "MatchRequestPlaintextPiiNormalizationCount") {
+      normalization_metric_count++;
+    }
+  }
+  EXPECT_EQ(normalization_metric_count, 4);
+}
+
+TEST_F(KmsEncryptedMatchTaskMetricsTest,
+       DoesNotRecordPiiFormatOrNormalizationMetricsWhenAutoDetectionDisabled) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        encryption_key { coordinator_key { key_id: "coord_key_1" } }
+        data_records {
+          match_keys {
+            field { type: FIELD_TYPE_EMAIL value: "Y2lwaGVyX2VtYWls" }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_hybrid_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce(
+          Invoke([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); }));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_email"))
+      .WillOnce(Return(std::string(kHashedValue)));
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce(Invoke(
+          [](auto& ctx) { MockLookupSuccess(LookupServiceResponse(), ctx); }));
+
+  std::vector<google::cmrt::sdk::metric_service::v1::Metric> recorded_metrics =
+      RunMatchAndCollectMetrics(request);
+
+  for (const auto& metric : recorded_metrics) {
+    EXPECT_NE(metric.name(), "MatchRequestPiiFormatDetectionCount");
+    EXPECT_NE(metric.name(), "MatchRequestPlaintextPiiNormalizationCount");
+  }
+}
+
+TEST_F(KmsEncryptedMatchTaskMetricsTest,
+       RecordsPiiMetricsForDeferredPhoneWithCountryCodeHint) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        encryption_key { coordinator_key { key_id: "coord_key_1" } }
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+          user_data_normalizer_options {
+            phone_number_normalizer_options { use_country_code_hint: true }
+          }
+        }
+        data_records {
+          match_keys {
+            field { type: FIELD_TYPE_PHONE value: "Y2lwaGVyX3Bob25l" }
+          }
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "Y2lwaGVyX2ZpcnN0"
+              }
+              values { type: FIELD_TYPE_LAST_NAME value: "Y2lwaGVyX2xhc3Q=" }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "94043" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_hybrid_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce(
+          Invoke([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); }));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_phone"))
+      .WillOnce(Return("6502530000"));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_first")).WillOnce(Return("John"));
+  EXPECT_CALL(*mock_key, Decrypt("cipher_last")).WillOnce(Return("doe"));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("+16502530000"))
+      .WillOnce(Return("hashed_phone"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return("hashed_first"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_last"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_firsthashed_lastus94043"))
+      .WillOnce(Return("addr_hash"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_phone")).WillOnce(Return("enc_phone"));
+  EXPECT_CALL(*mock_key, Encrypt("addr_hash")).WillOnce(Return("enc_addr"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce(Invoke(
+          [](auto& ctx) { MockLookupSuccess(LookupServiceResponse(), ctx); }));
+
+  std::vector<google::cmrt::sdk::metric_service::v1::Metric> recorded_metrics =
+      RunMatchAndCollectMetrics(request);
+
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "COORDINATOR_KEY", "PHONE", "DetectedFormat", "PLAINTEXT"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "COORDINATOR_KEY", "ADDRESS", "DetectedFormat", "PLAINTEXT"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "COORDINATOR_KEY", "PHONE", "NormalizationOutcome",
+                "NORMALIZED_MODIFIED"),
+            "1");
+}
+
+TEST_F(KmsEncryptedMatchTaskMetricsTest,
+       RecordsPiiMetricsPerKeyGroupWithDifferentEncryptionTypes) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        data_records {
+          encryption_key {
+            wrapped_key {
+              key_type: KEY_TYPE_XCHACHA20_POLY1305
+              encrypted_dek: "test_dek"
+              kek_kms_resource_id: "test_kek_id"
+              gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+            }
+          }
+          match_keys {
+            field { type: FIELD_TYPE_EMAIL value: "Y2lwaGVyX2VtYWlsXzE=" }
+          }
+        }
+        data_records {
+          encryption_key { coordinator_key { key_id: "coord_key_1" } }
+          match_keys {
+            field { type: FIELD_TYPE_EMAIL value: "Y2lwaGVyX2VtYWlsXzI=" }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_wrapped_key = std::make_shared<MockCryptoKey>();
+  auto mock_coord_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce(Invoke(
+          [&](auto ctx) { MockGetCryptoKeySuccess(mock_wrapped_key, ctx); }));
+  EXPECT_CALL(*mock_hybrid_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce(Invoke(
+          [&](auto ctx) { MockGetCryptoKeySuccess(mock_coord_key, ctx); }));
+
+  EXPECT_CALL(*mock_wrapped_key, Decrypt("cipher_email_1"))
+      .WillOnce(Return("John.Doe@Example.com"));
+  EXPECT_CALL(*mock_coord_key, Decrypt("cipher_email_2"))
+      .WillOnce(Return("jane@example.com"));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john.doe@example.com"))
+      .WillOnce(Return("hashed_email_1"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("jane@example.com"))
+      .WillOnce(Return("hashed_email_2"));
+  EXPECT_CALL(*mock_wrapped_key, Encrypt("hashed_email_1"))
+      .WillOnce(Return("enc_email_1"));
+  EXPECT_CALL(*mock_coord_key, Encrypt("hashed_email_2"))
+      .WillOnce(Return("enc_email_2"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .Times(2)
+      .WillRepeatedly(Invoke(
+          [](auto& ctx) { MockLookupSuccess(LookupServiceResponse(), ctx); }));
+
+  std::vector<google::cmrt::sdk::metric_service::v1::Metric> recorded_metrics =
+      RunMatchAndCollectMetrics(request);
+
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "WRAPPED_KEY", "EMAIL", "DetectedFormat", "PLAINTEXT"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "WRAPPED_KEY", "EMAIL", "NormalizationOutcome",
+                "NORMALIZED_MODIFIED"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPiiFormatDetectionCount",
+                "COORDINATOR_KEY", "EMAIL", "DetectedFormat", "PLAINTEXT"),
+            "1");
+  EXPECT_EQ(FindCounterMetricValue(
+                recorded_metrics, "MatchRequestPlaintextPiiNormalizationCount",
+                "COORDINATOR_KEY", "EMAIL", "NormalizationOutcome",
+                "NORMALIZED_UNCHANGED"),
+            "1");
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsUnsetWhenAutoDetectionDisabled) {
+  constexpr absl::string_view kHashedFirstName =
+      "l4p3M4z5j6K7L8M9N0O1P2Q3R4S5T6U7V8W9X0Y1Z2A=";
+  constexpr absl::string_view kHashedLastName =
+      "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v=";
+
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: false
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX2VtYWls"  # base64("enc_email")
+            }
+          }
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2ZpcnN0"  # base64("enc_first")
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2xhc3Q="  # base64("enc_last")
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "90210" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+  EXPECT_CALL(*mock_key, Decrypt("enc_email")).WillOnce(Return("dec_email"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_first"))
+      .WillOnce(Return(std::string(kHashedFirstName)));
+  EXPECT_CALL(*mock_key, Decrypt("enc_last"))
+      .WillOnce(Return(std::string(kHashedLastName)));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash(
+                  absl::StrCat(kHashedFirstName, kHashedLastName, "us90210")))
+      .WillOnce(Return("hashed_addr"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_addr"))
+      .WillOnce(Return("enc_hashed_addr"));
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce([](auto& ctx) {
+        LookupServiceResponse lookup_response;
+        for (const auto& record : ctx.request->data_records()) {
+          auto* result = lookup_response.add_lookup_results();
+          result->set_status(backend::LookupResult::STATUS_SUCCESS);
+          *result->mutable_client_data_record() = record;
+          result->add_matched_data_records()->mutable_lookup_key()->set_key(
+              record.lookup_key().key());
+        }
+        MockLookupSuccess(lookup_response, ctx);
+      });
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  const auto& info = response.matched_data_records(0)
+                         .matched_keys(0)
+                         .field()
+                         .matched_field_info();
+  EXPECT_FALSE(info.has_user_data_diagnostics());
+
+  const auto& addr =
+      response.matched_data_records(0).matched_keys(1).composite_field();
+  ASSERT_EQ(addr.matched_field_info_size(), 4);
+  for (const auto& subfield_info : addr.matched_field_info()) {
+    EXPECT_FALSE(subfield_info.has_user_data_diagnostics());
+  }
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsUnsetWhenKeyFailsBeforeDetection) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX2VtYWls"  # base64("enc_email")
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+  EXPECT_CALL(*mock_key, Decrypt("enc_email"))
+      .WillOnce(Return(absl::InternalError("decrypt failed")));
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  const auto& matched_field =
+      response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(matched_field.status(), backend::STATUS_FAILED);
+  EXPECT_FALSE(matched_field.matched_field_info().has_user_data_diagnostics());
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsPopulatedWhenKeyFailsAfterDetection) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX2VtYWls"  # base64("enc_email")
+            }
+          }
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2ZpcnN0"  # base64("enc_first")
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2xhc3Q="  # base64("enc_last")
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "90210" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+  EXPECT_CALL(*mock_key, Decrypt("enc_email"))
+      .WillOnce(Return("John.Doe@Gmail.com"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_first")).WillOnce(Return("John"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_last")).WillOnce(Return("Doe"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash(_))
+      .WillRepeatedly(Return("hashed_part"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_part"))
+      .Times(2)
+      .WillRepeatedly(Return(absl::InternalError("encrypt failed")));
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  const auto& matched_field =
+      response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(matched_field.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(matched_field.matched_field_info()
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_EQ(matched_field.matched_field_info()
+                .user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED);
+
+  const auto& addr =
+      response.matched_data_records(0).matched_keys(1).composite_field();
+  EXPECT_EQ(addr.status(), backend::STATUS_FAILED);
+  ASSERT_EQ(addr.matched_field_info_size(), 4);
+  EXPECT_EQ(addr.matched_field_info(0)
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_EQ(addr.matched_field_info(1)
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_EQ(addr.matched_field_info(2)
+                .user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED);
+  EXPECT_EQ(addr.matched_field_info(3)
+                .user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED);
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsPopulatedForSingleFieldsMatchedAndUnmatched) {
+  // Base64-encoded 32-byte SHA-256 hash.
+  constexpr absl::string_view kHashedEmail =
+      "BqJA0RzCAWdtqXb3tJNBGB/RgNo3y+QKd0MsCjZsgMM=";
+
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX21vZGlmaWVk"  # base64("enc_modified")
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_PHONE
+              value: "ZW5jX3VuY2hhbmdlZA=="  # base64("enc_unchanged")
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX2ZhbGxiYWNr"  # base64("enc_fallback")
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX2hhc2hlZA=="  # base64("enc_hashed")
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+
+  EXPECT_CALL(*mock_key, Decrypt("enc_modified"))
+      .WillOnce(Return("John.Doe@Gmail.com"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_unchanged"))
+      .WillOnce(Return("+16502530000"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_fallback"))
+      .WillOnce(Return("not-an-email"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_hashed"))
+      .WillOnce(Return(std::string(kHashedEmail)));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("johndoe@gmail.com"))
+      .WillOnce(Return("hashed_john"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("+16502530000"))
+      .WillOnce(Return("hashed_phone"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("not-an-email"))
+      .WillOnce(Return("hashed_fallback"));
+
+  EXPECT_CALL(*mock_key, Encrypt("hashed_john"))
+      .WillOnce(Return("enc_hashed_john"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_phone"))
+      .WillOnce(Return("enc_hashed_phone"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_fallback"))
+      .WillOnce(Return("enc_hashed_fallback"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce([](auto& ctx) {
+        LookupServiceResponse lookup_response;
+        for (int i = 0; i < ctx.request->data_records_size(); ++i) {
+          const auto& record = ctx.request->data_records(i);
+          auto* result = lookup_response.add_lookup_results();
+          result->set_status(backend::LookupResult::STATUS_SUCCESS);
+          *result->mutable_client_data_record() = record;
+          // Match index 0 (plaintext modified) and index 3 (hashed); leave
+          // index 1 (plaintext unchanged) and index 2 (plaintext fallback)
+          // unmatched.
+          if (i == 0 || i == 3) {
+            result->add_matched_data_records()->mutable_lookup_key()->set_key(
+                record.lookup_key().key());
+          }
+        }
+        MockLookupSuccess(lookup_response, ctx);
+      });
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  ASSERT_EQ(response.matched_data_records_size(), 1);
+  ASSERT_EQ(response.matched_data_records(0).matched_keys_size(), 4);
+
+  // Key 0: matched plaintext modified email.
+  const auto& key0 = response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(key0.status(), backend::STATUS_SUCCESS_MATCHED);
+  EXPECT_EQ(key0.matched_field_info().field_value(), "hashed_john");
+  backend::UserDataDiagnostics expected_key0;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_PLAINTEXT
+        normalization_metadata {
+          normalization_outcome: NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED
+        }
+      )pb",
+      &expected_key0));
+  EXPECT_THAT(key0.matched_field_info().user_data_diagnostics(),
+              EqualsProto(expected_key0));
+
+  // Key 1: unmatched plaintext unchanged phone (field_value cleared,
+  // diagnostics preserved).
+  const auto& key1 = response.matched_data_records(0).matched_keys(1).field();
+  EXPECT_EQ(key1.status(), backend::STATUS_SUCCESS_UNMATCHED);
+  EXPECT_TRUE(key1.matched_field_info().field_value().empty());
+  backend::UserDataDiagnostics expected_key1;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_PLAINTEXT
+        normalization_metadata {
+          normalization_outcome: NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED
+        }
+      )pb",
+      &expected_key1));
+  EXPECT_THAT(key1.matched_field_info().user_data_diagnostics(),
+              EqualsProto(expected_key1));
+
+  // Key 2: unmatched unknown-format email (treated as plaintext, fallback).
+  const auto& key2 = response.matched_data_records(0).matched_keys(2).field();
+  EXPECT_EQ(key2.status(), backend::STATUS_SUCCESS_UNMATCHED);
+  EXPECT_TRUE(key2.matched_field_info().field_value().empty());
+  backend::UserDataDiagnostics expected_key2;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_UNKNOWN
+        normalization_metadata {
+          normalization_outcome: NORMALIZATION_OUTCOME_FALLBACK_UNNORMALIZED
+        }
+      )pb",
+      &expected_key2));
+  EXPECT_THAT(key2.matched_field_info().user_data_diagnostics(),
+              EqualsProto(expected_key2));
+
+  // Key 3: matched hashed email (no normalization_metadata).
+  const auto& key3 = response.matched_data_records(0).matched_keys(3).field();
+  EXPECT_EQ(key3.status(), backend::STATUS_SUCCESS_MATCHED);
+  EXPECT_EQ(key3.matched_field_info().field_value(), kHashedEmail);
+  backend::UserDataDiagnostics expected_key3;
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_HASHED
+      )pb",
+      &expected_key3));
+  EXPECT_THAT(key3.matched_field_info().user_data_diagnostics(),
+              EqualsProto(expected_key3));
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsPopulatedForCompositeAddressesPlaintextAndHashed) {
+  constexpr absl::string_view kHashedFirstName =
+      "l4p3M4z5j6K7L8M9N0O1P2Q3R4S5T6U7V8W9X0Y1Z2A=";
+  constexpr absl::string_view kHashedLastName =
+      "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v=";
+
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          # Plaintext composite address (unmatched) with non-canonical subfield order.
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values { type: FIELD_TYPE_ZIP_CODE value: "90210" }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "United States" }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2xhc3Q="  # base64("enc_last")
+              }
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2ZpcnN0"  # base64("enc_first")
+              }
+            }
+          }
+          # Hashed composite address (matched).
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2hhc2hlZF9maXJzdA=="  # base64("enc_hashed_first")
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2hhc2hlZF9sYXN0"  # base64("enc_hashed_last")
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "90210" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+
+  EXPECT_CALL(*mock_key, Decrypt("enc_first")).WillOnce(Return("Mr. John"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_last")).WillOnce(Return("doe"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_hashed_first"))
+      .WillOnce(Return(std::string(kHashedFirstName)));
+  EXPECT_CALL(*mock_key, Decrypt("enc_hashed_last"))
+      .WillOnce(Return(std::string(kHashedLastName)));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return("hashed_john"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_doe"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_johnhashed_doeus90210"))
+      .WillOnce(Return("hashed_plaintext_addr"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash(absl::StrCat(kHashedFirstName, kHashedLastName,
+                                             "us90210")))
+      .WillOnce(Return("hashed_addr"));
+
+  EXPECT_CALL(*mock_key, Encrypt("hashed_plaintext_addr"))
+      .WillOnce(Return("enc_hashed_plaintext_addr"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_addr"))
+      .WillOnce(Return("enc_hashed_addr"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce([](auto& ctx) {
+        LookupServiceResponse lookup_response;
+        for (int i = 0; i < ctx.request->data_records_size(); ++i) {
+          const auto& record = ctx.request->data_records(i);
+          auto* result = lookup_response.add_lookup_results();
+          result->set_status(backend::LookupResult::STATUS_SUCCESS);
+          *result->mutable_client_data_record() = record;
+          if (i == 1) {
+            result->add_matched_data_records()->mutable_lookup_key()->set_key(
+                record.lookup_key().key());
+          }
+        }
+        MockLookupSuccess(lookup_response, ctx);
+      });
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  ASSERT_EQ(response.matched_data_records_size(), 1);
+  ASSERT_EQ(response.matched_data_records(0).matched_keys_size(), 2);
+
+  // Key 0: unmatched plaintext composite address (field_values cleared,
+  // diagnostics preserved in request subfield order).
+  const auto& plaintext_addr =
+      response.matched_data_records(0).matched_keys(0).composite_field();
+  EXPECT_EQ(plaintext_addr.status(), backend::STATUS_SUCCESS_UNMATCHED);
+  ASSERT_EQ(plaintext_addr.matched_field_info_size(), 4);
+  for (const auto& info : plaintext_addr.matched_field_info()) {
+    EXPECT_TRUE(info.field_value().empty());
+  }
+  auto parse_diagnostics = [](absl::string_view text) {
+    backend::UserDataDiagnostics msg;
+    EXPECT_TRUE(TextFormat::ParseFromString(text, &msg));
+    return msg;
+  };
+  // Index 0: ZIP_CODE ("90210" -> unchanged, no decrypted_user_data_format).
+  EXPECT_THAT(plaintext_addr.matched_field_info(0).user_data_diagnostics(),
+              EqualsProto(parse_diagnostics(R"pb(
+                normalization_metadata {
+                  normalization_outcome: NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED
+                }
+              )pb")));
+  // Index 1: COUNTRY_CODE ("United States" -> "us", modified, no format).
+  EXPECT_THAT(plaintext_addr.matched_field_info(1).user_data_diagnostics(),
+              EqualsProto(parse_diagnostics(R"pb(
+                normalization_metadata {
+                  normalization_outcome: NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED
+                }
+              )pb")));
+  // Index 2: LAST_NAME ("doe" -> unchanged, PLAINTEXT).
+  EXPECT_THAT(plaintext_addr.matched_field_info(2).user_data_diagnostics(),
+              EqualsProto(parse_diagnostics(R"pb(
+                decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_PLAINTEXT
+                normalization_metadata {
+                  normalization_outcome: NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED
+                }
+              )pb")));
+  // Index 3: FIRST_NAME ("Mr. John" -> modified, PLAINTEXT).
+  EXPECT_THAT(plaintext_addr.matched_field_info(3).user_data_diagnostics(),
+              EqualsProto(parse_diagnostics(R"pb(
+                decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_PLAINTEXT
+                normalization_metadata {
+                  normalization_outcome: NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED
+                }
+              )pb")));
+
+  // Key 1: matched hashed composite address.
+  const auto& hashed_addr =
+      response.matched_data_records(0).matched_keys(1).composite_field();
+  EXPECT_EQ(hashed_addr.status(), backend::STATUS_SUCCESS_MATCHED);
+  ASSERT_EQ(hashed_addr.matched_field_info_size(), 4);
+  EXPECT_THAT(hashed_addr.matched_field_info(0).user_data_diagnostics(),
+              EqualsProto(parse_diagnostics(R"pb(
+                decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_HASHED
+              )pb")));
+  EXPECT_THAT(hashed_addr.matched_field_info(1).user_data_diagnostics(),
+              EqualsProto(parse_diagnostics(R"pb(
+                decrypted_user_data_format: DECRYPTED_USER_DATA_FORMAT_HASHED
+              )pb")));
+  EXPECT_FALSE(hashed_addr.matched_field_info(2).has_user_data_diagnostics());
+  EXPECT_FALSE(hashed_addr.matched_field_info(3).has_user_data_diagnostics());
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsPopulatedForCompositeAddressUnknownAndFallback) {
+  constexpr absl::string_view kHashedFirstName =
+      "l4p3M4z5j6K7L8M9N0O1P2Q3R4S5T6U7V8W9X0Y1Z2A=";
+  constexpr absl::string_view kHexLastName =
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2ZpcnN0"  # base64("enc_first")
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2xhc3Q="  # base64("enc_last")
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "us" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "---" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+
+  EXPECT_CALL(*mock_key, Decrypt("enc_first"))
+      .WillOnce(Return(std::string(kHashedFirstName)));
+  EXPECT_CALL(*mock_key, Decrypt("enc_last"))
+      .WillOnce(Return(std::string(kHexLastName)));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash(_))
+      .WillRepeatedly(Return("hashed_part"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_part"))
+      .WillOnce(Return("enc_hashed_addr"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce([](auto& ctx) {
+        LookupServiceResponse lookup_response;
+        const auto& record = ctx.request->data_records(0);
+        auto* result = lookup_response.add_lookup_results();
+        result->set_status(backend::LookupResult::STATUS_SUCCESS);
+        *result->mutable_client_data_record() = record;
+        MockLookupSuccess(lookup_response, ctx);
+      });
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  const auto& addr =
+      response.matched_data_records(0).matched_keys(0).composite_field();
+  ASSERT_EQ(addr.matched_field_info_size(), 4);
+  EXPECT_EQ(addr.matched_field_info(0)
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_UNKNOWN);
+  EXPECT_EQ(addr.matched_field_info(1)
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_UNKNOWN);
+  EXPECT_FALSE(addr.matched_field_info(2)
+                   .user_data_diagnostics()
+                   .has_decrypted_user_data_format());
+  EXPECT_EQ(addr.matched_field_info(2)
+                .user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED);
+  EXPECT_EQ(addr.matched_field_info(3)
+                .user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_FALLBACK_UNNORMALIZED);
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsPreservedOnLookupServiceFieldFailure) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX2VtYWls"  # base64("enc_email")
+            }
+          }
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2ZpcnN0"  # base64("enc_first")
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2xhc3Q="  # base64("enc_last")
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "90210" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+
+  EXPECT_CALL(*mock_key, Decrypt("enc_email"))
+      .WillOnce(Return("John.Doe@Gmail.com"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_first")).WillOnce(Return("John"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_last")).WillOnce(Return("Doe"));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash(_))
+      .WillRepeatedly(Return("hashed_part"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_part"))
+      .Times(2)
+      .WillRepeatedly(Return("enc_hashed_part"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce([](auto& ctx) {
+        LookupServiceResponse lookup_response;
+        for (const auto& record : ctx.request->data_records()) {
+          auto* result = lookup_response.add_lookup_results();
+          result->set_status(backend::LookupResult::STATUS_FAILED);
+          *result->mutable_client_data_record() = record;
+        }
+        MockLookupSuccess(lookup_response, ctx);
+      });
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  const auto& single_field =
+      response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(single_field.status(), backend::STATUS_FAILED);
+  EXPECT_TRUE(single_field.matched_field_info().field_value().empty());
+  EXPECT_EQ(single_field.matched_field_info()
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+
+  const auto& addr =
+      response.matched_data_records(0).matched_keys(1).composite_field();
+  EXPECT_EQ(addr.status(), backend::STATUS_FAILED);
+  ASSERT_EQ(addr.matched_field_info_size(), 4);
+  for (const auto& info : addr.matched_field_info()) {
+    EXPECT_TRUE(info.field_value().empty());
+    EXPECT_TRUE(info.has_user_data_diagnostics());
+  }
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsPopulatedForDeferredPhonesWithCountryCodeHint) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+          user_data_normalizer_options {
+            phone_number_normalizer_options { use_country_code_hint: true }
+          }
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_PHONE
+              value: "ZW5jX3Bob25lXzE="  # base64("enc_phone_1")
+            }
+          }
+          match_keys {
+            field {
+              type: FIELD_TYPE_PHONE
+              value: "ZW5jX3Bob25lXzI="  # base64("enc_phone_2")
+            }
+          }
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2ZpcnN0"  # base64("enc_first")
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2xhc3Q="  # base64("enc_last")
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "90210" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+
+  EXPECT_CALL(*mock_key, Decrypt("enc_phone_1"))
+      .WillOnce(Return("6502530000"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_phone_2"))
+      .WillOnce(Return("+16502530001"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_first")).WillOnce(Return("John"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_last")).WillOnce(Return("Doe"));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("+16502530000"))
+      .WillOnce(Return("hashed_phone_1"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("+16502530001"))
+      .WillOnce(Return("hashed_phone_2"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("john"))
+      .WillOnce(Return("hashed_john"));
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash("doe"))
+      .WillOnce(Return("hashed_doe"));
+  EXPECT_CALL(*mock_hasher_,
+              Base64EncodedHash("hashed_johnhashed_doeus90210"))
+      .WillOnce(Return("hashed_addr"));
+
+  EXPECT_CALL(*mock_key, Encrypt("hashed_phone_1"))
+      .WillOnce(Return("enc_hashed_phone_1"));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_phone_2"))
+      .WillOnce(Return(absl::InternalError("encrypt failed")));
+  EXPECT_CALL(*mock_key, Encrypt("hashed_addr"))
+      .WillOnce(Return("enc_hashed_addr"));
+
+  EXPECT_CALL(*mock_lookup_service_client_, Lookup)
+      .WillOnce([](auto& ctx) {
+        LookupServiceResponse lookup_response;
+        for (const auto& record : ctx.request->data_records()) {
+          auto* result = lookup_response.add_lookup_results();
+          result->set_status(backend::LookupResult::STATUS_SUCCESS);
+          *result->mutable_client_data_record() = record;
+          result->add_matched_data_records()->mutable_lookup_key()->set_key(
+              record.lookup_key().key());
+        }
+        MockLookupSuccess(lookup_response, ctx);
+      });
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  const auto& phone1 =
+      response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(phone1.status(), backend::STATUS_SUCCESS_MATCHED);
+  EXPECT_EQ(phone1.matched_field_info()
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_EQ(phone1.matched_field_info()
+                .user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED);
+
+  const auto& phone2 =
+      response.matched_data_records(0).matched_keys(1).field();
+  EXPECT_EQ(phone2.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(phone2.matched_field_info()
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_EQ(phone2.matched_field_info()
+                .user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED);
+}
+
+TEST_F(KmsEncryptedMatchTaskTest,
+       UserDataDiagnosticsPopulatedWhenHashingFailsAfterDetection) {
+  auto request = std::make_shared<MatchRequest>();
+  ASSERT_TRUE(TextFormat::ParseFromString(
+      R"pb(
+        application: APPLICATION_ECL
+        match_key_format: MATCH_KEY_FORMAT_HASHED_ENCRYPTED
+        key_encoding: MATCH_KEY_ENCODING_BASE64
+        match_request_options {
+          enable_encrypted_plaintext_pii_auto_detection: true
+        }
+        encryption_key {
+          wrapped_key {
+            key_type: KEY_TYPE_XCHACHA20_POLY1305
+            encrypted_dek: "test_dek"
+            kek_kms_resource_id: "test_kek_id"
+            gcp_wrapped_key_info { wip_provider: "test_wip_provider" }
+          }
+        }
+        data_records {
+          match_keys {
+            field {
+              type: FIELD_TYPE_EMAIL
+              value: "ZW5jX2VtYWls"  # base64("enc_email")
+            }
+          }
+          match_keys {
+            composite_field {
+              type: COMPOSITE_FIELD_TYPE_ADDRESS
+              values {
+                type: FIELD_TYPE_FIRST_NAME
+                value: "ZW5jX2ZpcnN0"  # base64("enc_first")
+              }
+              values {
+                type: FIELD_TYPE_LAST_NAME
+                value: "ZW5jX2xhc3Q="  # base64("enc_last")
+              }
+              values { type: FIELD_TYPE_COUNTRY_CODE value: "US" }
+              values { type: FIELD_TYPE_ZIP_CODE value: "90210" }
+            }
+          }
+        }
+      )pb",
+      request.get()));
+
+  auto mock_key = std::make_shared<MockCryptoKey>();
+  EXPECT_CALL(*mock_aead_crypto_client_, GetCryptoKeyAsync)
+      .WillOnce([&](auto ctx) { MockGetCryptoKeySuccess(mock_key, ctx); });
+
+  EXPECT_CALL(*mock_key, Decrypt("enc_email"))
+      .WillOnce(Return("John.Doe@Gmail.com"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_first")).WillOnce(Return("John"));
+  EXPECT_CALL(*mock_key, Decrypt("enc_last")).WillOnce(Return("Doe"));
+
+  EXPECT_CALL(*mock_hasher_, Base64EncodedHash(_))
+      .WillRepeatedly(Return(absl::InternalError("hash failed")));
+
+  MatchResponse response;
+  absl::Notification finished;
+  AsyncContext<MatchRequest, MatchResponse> context(
+      request,
+      [&](auto& ctx) {
+        EXPECT_THAT(ctx.status, IsOk());
+        if (ctx.response != nullptr) {
+          response = *ctx.response;
+        }
+        finished.Notify();
+      },
+      logger_);
+  kms_encrypted_match_task_.Match(context);
+  ASSERT_TRUE(finished.WaitForNotificationWithTimeout(absl::Seconds(5)));
+
+  const auto& matched_field =
+      response.matched_data_records(0).matched_keys(0).field();
+  EXPECT_EQ(matched_field.status(), backend::STATUS_FAILED);
+  EXPECT_EQ(matched_field.matched_field_info()
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_FALSE(matched_field.matched_field_info()
+                   .user_data_diagnostics()
+                   .has_normalization_metadata());
+
+  const auto& addr =
+      response.matched_data_records(0).matched_keys(1).composite_field();
+  EXPECT_EQ(addr.status(), backend::STATUS_FAILED);
+  ASSERT_EQ(addr.matched_field_info_size(), 4);
+  EXPECT_EQ(addr.matched_field_info(0)
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_FALSE(addr.matched_field_info(0)
+                   .user_data_diagnostics()
+                   .has_normalization_metadata());
+  EXPECT_EQ(addr.matched_field_info(1)
+                .user_data_diagnostics()
+                .decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_FALSE(addr.matched_field_info(1)
+                   .user_data_diagnostics()
+                   .has_normalization_metadata());
+  EXPECT_FALSE(addr.matched_field_info(2).has_user_data_diagnostics());
+  EXPECT_FALSE(addr.matched_field_info(3).has_user_data_diagnostics());
+}
+
 }  // namespace
 }  // namespace google::confidential_match::match_service

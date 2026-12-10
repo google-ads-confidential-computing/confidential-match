@@ -231,9 +231,9 @@ TEST_F(UserDataNormalizerTest, AddressSpecialCharsRemovedWhenEnabled) {
       ->set_remove_numbers_and_special_chars(true);
   std::vector<std::string> parts = {"Mr. Jo-hn 2", "Doe.Smith", "us", "94043"};
 
-  EXPECT_THAT(
-      normalizer_.NormalizeAndHashCompositeAddress(parts, options_),
-      IsOkAndHolds(ElementsAre(Hash("john"), Hash("doesmith"), "us", "94043")));
+  EXPECT_THAT(normalizer_.NormalizeAndHashCompositeAddress(parts, options_),
+              IsOkAndHolds(ElementsAre(Hash("jo-hn"), Hash("doesmith"), "us",
+                                       "94043")));
 }
 
 TEST_F(UserDataNormalizerTest, AddressEmptyNamesHashedAsEmptyString) {
@@ -449,13 +449,13 @@ TEST_F(UserDataNormalizerTest,
       IsOkAndHolds(ElementsAre(Hash("123"), Hash("--"), "us", "94043")));
 }
 
-TEST_F(UserDataNormalizerTest, AddressNonAsciiNameOnlyAsciiLowercased) {
-  // SCP's NormalizeName only lowercases ASCII characters.
+TEST_F(UserDataNormalizerTest, AddressNonAsciiNameLowercased) {
+  // SCP's NormalizeName applies Unicode lowercasing by default.
   std::vector<std::string> parts = {"José", "ÉLAN", "us", "94043"};
 
   EXPECT_THAT(
       normalizer_.NormalizeAndHashCompositeAddress(parts, options_),
-      IsOkAndHolds(ElementsAre(Hash("josé"), Hash("Élan"), "us", "94043")));
+      IsOkAndHolds(ElementsAre(Hash("josé"), Hash("élan"), "us", "94043")));
 }
 
 TEST_F(UserDataNormalizerTest, AddressCountryAliasesCanonicalized) {
@@ -553,6 +553,87 @@ TEST(ToPhoneCountryCodeHintTest, ReturnsNulloptForUnknownCountry) {
 
 TEST(ToPhoneCountryCodeHintTest, ReturnsNulloptForCountryWithoutCallingCode) {
   EXPECT_EQ(ToPhoneCountryCodeHint("AN"), std::nullopt);
+}
+
+TEST_F(UserDataNormalizerTest, EmailReportsNormalizationOutcomes) {
+  NormalizationOutcome modified_outcome;
+  EXPECT_THAT(normalizer_.NormalizeAndHashEmail("John.Doe@gmail.com", options_,
+                                                &modified_outcome),
+              IsOk());
+  EXPECT_EQ(modified_outcome, NormalizationOutcome::kNormalizedModified);
+
+  NormalizationOutcome unchanged_outcome;
+  EXPECT_THAT(normalizer_.NormalizeAndHashEmail("johndoe@gmail.com", options_,
+                                                &unchanged_outcome),
+              IsOk());
+  EXPECT_EQ(unchanged_outcome, NormalizationOutcome::kNormalizedUnchanged);
+
+  NormalizationOutcome fallback_outcome;
+  EXPECT_THAT(normalizer_.NormalizeAndHashEmail("not-an-email", options_,
+                                                &fallback_outcome),
+              IsOk());
+  EXPECT_EQ(fallback_outcome, NormalizationOutcome::kFallbackUnnormalized);
+}
+
+TEST_F(UserDataNormalizerTest, PhoneNumberReportsNormalizationOutcomes) {
+  NormalizationOutcome modified_outcome;
+  EXPECT_THAT(normalizer_.NormalizeAndHashPhoneNumber("650-253-0000", "us",
+                                                      options_,
+                                                      &modified_outcome),
+              IsOk());
+  EXPECT_EQ(modified_outcome, NormalizationOutcome::kNormalizedModified);
+
+  NormalizationOutcome unchanged_outcome;
+  EXPECT_THAT(normalizer_.NormalizeAndHashPhoneNumber("+16502530000", "us",
+                                                      options_,
+                                                      &unchanged_outcome),
+              IsOk());
+  EXPECT_EQ(unchanged_outcome, NormalizationOutcome::kNormalizedUnchanged);
+
+  options_.mutable_phone_number_normalizer_options()->set_use_country_code_hint(
+      true);
+  NormalizationOutcome modified_with_hint;
+  EXPECT_THAT(normalizer_.NormalizeAndHashPhoneNumber("6502530000", "us",
+                                                      options_,
+                                                      &modified_with_hint),
+              IsOk());
+  EXPECT_EQ(modified_with_hint, NormalizationOutcome::kNormalizedModified);
+}
+
+TEST_F(UserDataNormalizerTest, CompositeAddressReportsNormalizationOutcomes) {
+  CompositeAddressNormalizationOutcomes outcomes;
+  EXPECT_THAT(normalizer_.NormalizeAndHashCompositeAddress(
+                  {"John", "doe", "US", "94043"}, options_, &outcomes),
+              IsOk());
+  EXPECT_EQ(outcomes.first_name, NormalizationOutcome::kNormalizedModified);
+  EXPECT_EQ(outcomes.last_name, NormalizationOutcome::kNormalizedUnchanged);
+  EXPECT_EQ(outcomes.country_code, NormalizationOutcome::kNormalizedModified);
+  EXPECT_EQ(outcomes.zip_code, NormalizationOutcome::kNormalizedUnchanged);
+
+  options_.mutable_name_normalizer_options()
+      ->set_remove_numbers_and_special_chars(true);
+  CompositeAddressNormalizationOutcomes fallback_outcomes;
+  EXPECT_THAT(normalizer_.NormalizeAndHashCompositeAddress(
+                  {"123", "", "us", "---"}, options_, &fallback_outcomes),
+              IsOk());
+  EXPECT_EQ(fallback_outcomes.first_name,
+            NormalizationOutcome::kNormalizedUnchanged);
+  EXPECT_EQ(fallback_outcomes.last_name,
+            NormalizationOutcome::kNormalizedUnchanged);
+  EXPECT_EQ(fallback_outcomes.country_code,
+            NormalizationOutcome::kNormalizedUnchanged);
+  EXPECT_EQ(fallback_outcomes.zip_code,
+            NormalizationOutcome::kFallbackUnnormalized);
+
+  CompositeAddressNormalizationOutcomes whitespace_name_outcomes;
+  EXPECT_THAT(normalizer_.NormalizeAndHashCompositeAddress(
+                  {"   ", "", "us", "94043"}, options_,
+                  &whitespace_name_outcomes),
+              IsOk());
+  EXPECT_EQ(whitespace_name_outcomes.first_name,
+            NormalizationOutcome::kNormalizedModified);
+  EXPECT_EQ(whitespace_name_outcomes.last_name,
+            NormalizationOutcome::kNormalizedUnchanged);
 }
 
 }  // namespace

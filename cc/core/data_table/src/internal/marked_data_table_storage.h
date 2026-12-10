@@ -210,6 +210,12 @@ class MarkedDataTableStorage {
       uint32_t version_id_to_keep) noexcept;
 
   /**
+   * @brief Flushes the calling thread's jemalloc tcache and purges unused
+   * dirty/muzzy pages across all jemalloc arenas back to the OS.
+   */
+  static void PurgeUnusedMemory() noexcept;
+
+  /**
    * @brief Erases all data values for the key.
    *
    * Returns a failure result if the key does not exist in the table.

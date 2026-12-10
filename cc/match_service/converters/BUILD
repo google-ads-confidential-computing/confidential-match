@@ -827,10 +827,43 @@ cc_library(
         ":error_reason_converters",
         ":field_type_converters",
         ":status_converters",
+        ":user_data_diagnostics_converters",
         "//cc/core/error:status_macros",
         "//cc/external:absl_status",
         "//protos/match_service/api/v1:match_service_cc_proto",
         "//protos/match_service/backend:error_cc_proto",
+        "//protos/match_service/backend:match_service_cc_proto",
+    ],
+)
+
+cc_library(
+    name = "user_data_diagnostics_converters",
+    srcs = ["user_data_diagnostics_converters.cc"],
+    hdrs = ["user_data_diagnostics_converters.h"],
+    deps = [
+        "//cc/core/error:status_macros",
+        "//cc/external:absl_status",
+        "//cc/external:absl_strings",
+        "//cc/match_service/error",
+        "//protos/match_service/api/v1:match_service_cc_proto",
+        "//protos/match_service/backend:error_cc_proto",
+        "//protos/match_service/backend:match_service_cc_proto",
+    ],
+)
+
+cc_test(
+    name = "user_data_diagnostics_converters_test",
+    size = "small",
+    srcs = ["user_data_diagnostics_converters_test.cc"],
+    copts = [
+        "-std=c++17",
+    ],
+    deps = [
+        ":user_data_diagnostics_converters",
+        "//cc/external:absl_status",
+        "//cc/external:absl_status_matchers",
+        "//cc/external:google_gtest_main",
+        "//protos/match_service/api/v1:match_service_cc_proto",
         "//protos/match_service/backend:match_service_cc_proto",
     ],
 )

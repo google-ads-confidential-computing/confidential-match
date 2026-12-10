@@ -23,7 +23,9 @@
 
 namespace google::confidential_match::match_service {
 
+using ::absl::StatusCode;
 using ::absl_testing::IsOk;
+using ::absl_testing::StatusIs;
 
 TEST(MatchedFieldConvertersTest, ToBackendConvertsEmptyObject) {
   api::v1::MatchedField in;
@@ -465,6 +467,7 @@ TEST(MatchedFieldConvertersTest,
   EXPECT_EQ(out.field_type(), backend::FIELD_TYPE_UNSPECIFIED);
   EXPECT_EQ(out.field_value(), "");
   EXPECT_FALSE(out.has_gtag_metadata());
+  EXPECT_FALSE(out.has_user_data_diagnostics());
 }
 
 TEST(MatchedFieldConvertersTest, MatchedFieldInfo_ToBackendConvertsFieldType) {
@@ -514,6 +517,7 @@ TEST(MatchedFieldConvertersTest, MatchedFieldInfo_ToApiConvertsEmptyObject) {
   EXPECT_EQ(out.field_type(), api::v1::FIELD_TYPE_UNSPECIFIED);
   EXPECT_EQ(out.field_value(), "");
   EXPECT_FALSE(out.has_gtag_metadata());
+  EXPECT_FALSE(out.has_user_data_diagnostics());
 }
 
 TEST(MatchedFieldConvertersTest, MatchedFieldInfo_ToApiConvertsFieldType) {
@@ -550,6 +554,72 @@ TEST(MatchedFieldConvertersTest, MatchedFieldInfo_ToApiConvertsGTagMetadata) {
   EXPECT_TRUE(out.has_gtag_metadata());
   EXPECT_EQ(out.gtag_metadata().index(), 2);
   EXPECT_EQ(out.gtag_metadata().error_code(), "error_code");
+}
+
+TEST(MatchedFieldConvertersTest,
+     MatchedFieldInfo_ToBackendConvertsUserDataDiagnostics) {
+  api::v1::MatchedFieldInfo in;
+  in.mutable_user_data_diagnostics()->set_decrypted_user_data_format(
+      api::v1::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  in.mutable_user_data_diagnostics()
+      ->mutable_normalization_metadata()
+      ->set_normalization_outcome(
+          api::v1::NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED);
+  backend::MatchedFieldInfo out;
+
+  absl::Status status = ToBackend(in, out);
+
+  EXPECT_THAT(status, IsOk());
+  EXPECT_TRUE(out.has_user_data_diagnostics());
+  EXPECT_EQ(out.user_data_diagnostics().decrypted_user_data_format(),
+            backend::DECRYPTED_USER_DATA_FORMAT_PLAINTEXT);
+  EXPECT_EQ(out.user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            backend::NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED);
+}
+
+TEST(MatchedFieldConvertersTest,
+     MatchedFieldInfo_ToBackendFailsOnInvalidUserDataDiagnostics) {
+  api::v1::MatchedFieldInfo in;
+  in.mutable_user_data_diagnostics()->set_decrypted_user_data_format(
+      static_cast<api::v1::DecryptedUserDataFormat>(-1));
+  backend::MatchedFieldInfo out;
+
+  EXPECT_THAT(ToBackend(in, out), StatusIs(StatusCode::kInvalidArgument));
+}
+
+TEST(MatchedFieldConvertersTest,
+     MatchedFieldInfo_ToApiConvertsUserDataDiagnostics) {
+  backend::MatchedFieldInfo in;
+  in.mutable_user_data_diagnostics()->set_decrypted_user_data_format(
+      backend::DECRYPTED_USER_DATA_FORMAT_HASHED);
+  in.mutable_user_data_diagnostics()
+      ->mutable_normalization_metadata()
+      ->set_normalization_outcome(
+          backend::NORMALIZATION_OUTCOME_FALLBACK_UNNORMALIZED);
+  api::v1::MatchedFieldInfo out;
+
+  absl::Status status = ToApi(in, out);
+
+  EXPECT_THAT(status, IsOk());
+  EXPECT_TRUE(out.has_user_data_diagnostics());
+  EXPECT_EQ(out.user_data_diagnostics().decrypted_user_data_format(),
+            api::v1::DECRYPTED_USER_DATA_FORMAT_HASHED);
+  EXPECT_EQ(out.user_data_diagnostics()
+                .normalization_metadata()
+                .normalization_outcome(),
+            api::v1::NORMALIZATION_OUTCOME_FALLBACK_UNNORMALIZED);
+}
+
+TEST(MatchedFieldConvertersTest,
+     MatchedFieldInfo_ToApiFailsOnInvalidUserDataDiagnostics) {
+  backend::MatchedFieldInfo in;
+  in.mutable_user_data_diagnostics()->set_decrypted_user_data_format(
+      static_cast<backend::DecryptedUserDataFormat>(-1));
+  api::v1::MatchedFieldInfo out;
+
+  EXPECT_THAT(ToApi(in, out), StatusIs(StatusCode::kInvalidArgument));
 }
 
 }  // namespace google::confidential_match::match_service

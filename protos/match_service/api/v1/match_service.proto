@@ -351,6 +351,55 @@ message MatchedFieldInfo {
   }
 
   GTagMetadata gtag_metadata = 3;
+
+  // Optional: Diagnostics about user data format detection and normalization.
+  UserDataDiagnostics user_data_diagnostics = 4;
+}
+
+// Diagnostics describing how user data in the request was classified and
+// normalized by the service.
+message UserDataDiagnostics {
+  // Optional: The PII format detected after decrypting the user data (hashed
+  // vs. plaintext). Left unset for composite address country_code and zip_code
+  // subfields.
+  DecryptedUserDataFormat decrypted_user_data_format = 1;
+  // Optional: Outcome of normalizing the user data.
+  NormalizationMetadata normalization_metadata = 2;
+}
+
+// The detected format of the user data after decryption but before
+// normalization.
+enum DecryptedUserDataFormat {
+  // The default value for DecryptedUserDataFormat. Should not be used.
+  DECRYPTED_USER_DATA_FORMAT_UNSPECIFIED = 0;
+  // The decrypted user data was detected as hashed.
+  DECRYPTED_USER_DATA_FORMAT_HASHED = 1;
+  // The decrypted user data was detected as plaintext.
+  DECRYPTED_USER_DATA_FORMAT_PLAINTEXT = 2;
+  // The decrypted user data format could not be determined, but can be treated
+  // as plaintext for practical purposes.
+  DECRYPTED_USER_DATA_FORMAT_UNKNOWN = 3;
+}
+
+// Metadata about a plaintext (pre-normalization) user data value and its
+// normalization. Only populated when plaintext PII auto-detection and
+// normalization ran on this field.
+message NormalizationMetadata {
+  // Outcome of normalizing the plaintext PII field.
+  NormalizationOutcome normalization_outcome = 1;
+}
+
+// Outcome of normalizing a single plaintext PII field.
+enum NormalizationOutcome {
+  // The default value for NormalizationOutcome. Should not be used.
+  NORMALIZATION_OUTCOME_UNSPECIFIED = 0;
+  // Normalization succeeded and produced a value different from the input.
+  NORMALIZATION_OUTCOME_NORMALIZED_MODIFIED = 1;
+  // Normalization succeeded and produced the same value as the input.
+  NORMALIZATION_OUTCOME_NORMALIZED_UNCHANGED = 2;
+  // Normalization failed (or produced an empty value where disallowed), so the
+  // unnormalized value was used as a fallback.
+  NORMALIZATION_OUTCOME_FALLBACK_UNNORMALIZED = 3;
 }
 
 // Represents data associated with the matched record.
@@ -510,6 +559,9 @@ enum Application {
 
   // Identifier for Cloud Staging.
   APPLICATION_CLOUD_STAGING = 5;
+
+  // Identifier for TEE internal testing.
+  APPLICATION_TEE_INTERNAL_TESTING = 6;
 }
 
 enum FieldType {
@@ -654,7 +706,10 @@ enum ErrorReason {
   ERROR_REASON_INVALID_MATCH_KEY_FIELD = 8;
 
   // The customer does not have permission to access the provided key.
-  ERROR_REASON_CUSTOMER_KEY_PERMISSION_DENIED = 9;
+  // Deprecated: Use ERROR_REASON_WIP_AUTH_FAILED,
+  // ERROR_REASON_KEK_PERMISSION_DENIED, or ERROR_REASON_AWS_AUTH_FAILED
+  // instead.
+  ERROR_REASON_CUSTOMER_KEY_PERMISSION_DENIED = 9 [deprecated = true];
 
   // The number of requests to STS in the cloud (to access KMS) exceeded the
   // customer's quota.
@@ -680,4 +735,23 @@ enum ErrorReason {
 
   // The provided coordinator key is invalid or not found.
   ERROR_REASON_INVALID_COORDINATOR_KEY = 16;
+
+  // The key encryption key (KEK) of the wrapped key is missing, malformed,
+  // does not exist, or is disabled or destroyed in the KMS.
+  ERROR_REASON_INVALID_KEK = 17;
+
+  // Authentication using the Workload Identity Pool (WIP) provider failed (e.g.
+  // the WIP provider is missing, malformed, or does not exist, or the token
+  // exchange was rejected because the attestation condition was not
+  // satisfied).
+  ERROR_REASON_WIP_AUTH_FAILED = 18;
+
+  // The caller does not have permission to decrypt with the key encryption key
+  // (KEK).
+  ERROR_REASON_KEK_PERMISSION_DENIED = 19;
+
+  // AWS authentication failed (e.g. the role ARN is missing or malformed, the
+  // role could not be assumed, or the KEK policy's attestation condition was
+  // not satisfied).
+  ERROR_REASON_AWS_AUTH_FAILED = 20;
 }

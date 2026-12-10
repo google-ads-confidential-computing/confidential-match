@@ -56,8 +56,16 @@ constexpr size_t kNumAddressParts = 4;
 
 // Canonicalizes a country name or code to a lowercase ISO-3166 alpha-2 code
 // where possible. Unknown countries are returned trimmed and lowercased.
-std::string NormalizeCountryCode(absl::string_view country) {
-  return scp::cpio::NormalizeCountryCode(std::string(country));
+std::string NormalizeCountryCode(absl::string_view country,
+                                 NormalizationOutcome* outcome = nullptr) {
+  std::string normalized =
+      scp::cpio::NormalizeCountryCode(std::string(country));
+  if (outcome != nullptr) {
+    *outcome = (normalized == country)
+                   ? NormalizationOutcome::kNormalizedUnchanged
+                   : NormalizationOutcome::kNormalizedModified;
+  }
+  return normalized;
 }
 
 // Maps the email normalizer options to SCP's email normalization options.
@@ -94,23 +102,42 @@ scp::cpio::NormalizeZipCodeOptions ToScpNormalizeZipCodeOptions(
   return scp_options;
 }
 
+// Resolves a best-effort normalization result against `original` and records
+// the normalization outcome if `outcome` is non-null.
+std::string ResolveNormalizationResult(
+    ExecutionResultOr<std::string> normalized_or, absl::string_view original,
+    NormalizationOutcome* outcome) {
+  if (!normalized_or.has_value()) {
+    if (outcome != nullptr) {
+      *outcome = NormalizationOutcome::kFallbackUnnormalized;
+    }
+    return std::string(original);
+  }
+  if (outcome != nullptr) {
+    *outcome = (*normalized_or == original)
+                   ? NormalizationOutcome::kNormalizedUnchanged
+                   : NormalizationOutcome::kNormalizedModified;
+  }
+  return std::move(*normalized_or);
+}
+
 // Normalizes the zip code of an address. `country_code` is the canonicalized
 // country of the same address.
 std::string NormalizeZipCode(absl::string_view zip_code,
                              absl::string_view country_code,
-                             const ZipCodeNormalizerOptions& options) {
-  std::string zip_code_str(zip_code);
+                             const ZipCodeNormalizerOptions& options,
+                             NormalizationOutcome* outcome) {
   // Normalization is best-effort if fall_back_to_unnormalized_if_empty is
   // true: SCP function fails if the normalized output becomes empty. The
   // unnormalized zip code is then used. When only_trim_surrounding_whitespaces
   // is true, SCP only trims and ignores all other options, including
   // fall_back_to_unnormalized_if_empty, so a whitespace-only zip code becomes
   // empty.
-  std::string normalized =
+  return ResolveNormalizationResult(
       scp::cpio::NormalizeZipCode(
-          zip_code_str, ToScpNormalizeZipCodeOptions(options, country_code))
-          .value_or(zip_code_str);
-  return normalized;
+          std::string(zip_code),
+          ToScpNormalizeZipCodeOptions(options, country_code)),
+      zip_code, outcome);
 }
 
 }  // namespace
@@ -127,20 +154,22 @@ std::optional<std::string> ToPhoneCountryCodeHint(absl::string_view country) {
 }
 
 absl::StatusOr<std::string> UserDataNormalizer::NormalizeAndHashEmail(
-    absl::string_view email, const UserDataNormalizerOptions& options) const {
+    absl::string_view email, const UserDataNormalizerOptions& options,
+    NormalizationOutcome* outcome) const {
   // SCP fails if the email does not contain exactly one '@'. Normalization is
   // best-effort, so the unnormalized email is hashed in that case.
-  std::string normalized =
+  std::string normalized = ResolveNormalizationResult(
       scp::cpio::NormalizeEmail(
           std::string(email),
-          ToScpNormalizeEmailOptions(options.email_normalizer_options()))
-          .value_or(std::string(email));
+          ToScpNormalizeEmailOptions(options.email_normalizer_options())),
+      email, outcome);
   return sha256_hasher_->Base64EncodedHash(normalized);
 }
 
 absl::StatusOr<std::string> UserDataNormalizer::NormalizeAndHashPhoneNumber(
     absl::string_view phone, std::optional<absl::string_view> country_code_hint,
-    const UserDataNormalizerOptions& options) const {
+    const UserDataNormalizerOptions& options,
+    NormalizationOutcome* outcome) const {
   std::optional<std::string> hint;
   if (options.phone_number_normalizer_options().use_country_code_hint() &&
       country_code_hint.has_value()) {
@@ -151,53 +180,73 @@ absl::StatusOr<std::string> UserDataNormalizer::NormalizeAndHashPhoneNumber(
   // phone number is hashed (best-effort).
   ExecutionResultOr<std::string> normalized =
       scp::cpio::NormalizePhoneNumber(std::string(phone), hint);
-  return sha256_hasher_->Base64EncodedHash(
-      normalized.has_value() ? absl::string_view(*normalized) : phone);
+  std::string resolved =
+      ResolveNormalizationResult(std::move(normalized), phone, outcome);
+  return sha256_hasher_->Base64EncodedHash(resolved);
 }
 
 absl::StatusOr<std::vector<std::string>>
 UserDataNormalizer::NormalizeAndHashCompositeAddress(
     const std::vector<std::string>& address_parts,
-    const UserDataNormalizerOptions& options) const {
+    const UserDataNormalizerOptions& options,
+    CompositeAddressNormalizationOutcomes* outcomes) const {
   if (address_parts.size() != kNumAddressParts) {
     return Status(Error::INVALID_MATCH_KEY_FIELD,
                   absl::StrCat("Address must have exactly ", kNumAddressParts,
                                " parts."));
   }
   std::vector<std::string> normalized(kNumAddressParts);
-  ASSIGN_OR_RETURN(
-      normalized[kAddressFirstNameIndex],
-      NormalizeAndHashName(address_parts[kAddressFirstNameIndex], options));
-  ASSIGN_OR_RETURN(
-      normalized[kAddressLastNameIndex],
-      NormalizeAndHashName(address_parts[kAddressLastNameIndex], options));
-  normalized[kAddressCountryCodeIndex] =
-      NormalizeCountryCode(address_parts[kAddressCountryCodeIndex]);
+  CompositeAddressNormalizationOutcomes local_outcomes;
+  ASSIGN_OR_RETURN(normalized[kAddressFirstNameIndex],
+                   NormalizeAndHashName(address_parts[kAddressFirstNameIndex],
+                                        options, &local_outcomes.first_name));
+  ASSIGN_OR_RETURN(normalized[kAddressLastNameIndex],
+                   NormalizeAndHashName(address_parts[kAddressLastNameIndex],
+                                        options, &local_outcomes.last_name));
+  normalized[kAddressCountryCodeIndex] = NormalizeCountryCode(
+      address_parts[kAddressCountryCodeIndex], &local_outcomes.country_code);
   normalized[kAddressZipCodeIndex] = NormalizeZipCode(
       address_parts[kAddressZipCodeIndex], normalized[kAddressCountryCodeIndex],
-      options.zip_code_normalizer_options());
+      options.zip_code_normalizer_options(), &local_outcomes.zip_code);
+  if (outcomes != nullptr) {
+    *outcomes = local_outcomes;
+  }
   return normalized;
 }
 
 absl::StatusOr<std::string> UserDataNormalizer::NormalizeAndHashName(
-    absl::string_view name, const UserDataNormalizerOptions& options) const {
+    absl::string_view name, const UserDataNormalizerOptions& options,
+    NormalizationOutcome* outcome) const {
   // TODO(b/574624182): Update SCP name normalization function to strip
   // whitespace before title stripping as well.
   std::string trimmed(absl::StripAsciiWhitespace(name));
-  std::string normalized;
-  if (!trimmed.empty()) {  // Only normalize non-empty names.
-    const NameNormalizerOptions& name_options =
-        options.name_normalizer_options();
-    // Normalization is best-effort. If it fails, use the trimmed name.
-    normalized = scp::cpio::NormalizeName(
-                     trimmed, name_options.strip_common_prefixes(),
-                     name_options.remove_numbers_and_special_chars())
-                     .value_or(trimmed);
-    if (normalized.empty()) {
-      normalized = trimmed;
+  if (trimmed.empty()) {
+    if (outcome != nullptr) {
+      *outcome = name.empty() ? NormalizationOutcome::kNormalizedUnchanged
+                              : NormalizationOutcome::kNormalizedModified;
     }
+    return sha256_hasher_->Base64EncodedHash("");
   }
-  return sha256_hasher_->Base64EncodedHash(normalized);
+
+  const NameNormalizerOptions& name_options = options.name_normalizer_options();
+  // Normalization is best-effort. If it fails or becomes empty, use the
+  // trimmed name.
+  ExecutionResultOr<std::string> normalized_or = scp::cpio::NormalizeName(
+      trimmed, name_options.strip_common_prefixes(),
+      name_options.remove_numbers_and_special_chars());
+  if (!normalized_or.has_value() || normalized_or->empty()) {
+    if (outcome != nullptr) {
+      *outcome = NormalizationOutcome::kFallbackUnnormalized;
+    }
+    return sha256_hasher_->Base64EncodedHash(trimmed);
+  }
+
+  if (outcome != nullptr) {
+    *outcome = (*normalized_or == name)
+                   ? NormalizationOutcome::kNormalizedUnchanged
+                   : NormalizationOutcome::kNormalizedModified;
+  }
+  return sha256_hasher_->Base64EncodedHash(*normalized_or);
 }
 
 }  // namespace google::confidential_match::match_service

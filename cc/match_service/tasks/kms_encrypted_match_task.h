@@ -246,6 +246,7 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
     encrypted_match_task_internal::KeyIndex key_index;
     std::optional<backend::ErrorReason> error_reason;
     std::vector<std::string> decrypted_values;
+    std::vector<backend::UserDataDiagnostics> user_data_diagnostics;
   };
 
   // Helper to handle processing of single field types. When plaintext PII
@@ -253,13 +254,16 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
   // is not detected as hashed is normalized, hashed, and encrypted with
   // `crypto_key` before it is looked up. Such a phone number is normalized
   // with `country_code_hint` (see
-  // UserDataNormalizer::NormalizeAndHashPhoneNumber). Does not modify any
-  // shared state.
+  // UserDataNormalizer::NormalizeAndHashPhoneNumber). Overwrites
+  // `diagnostics_out` with any collected diagnostics even if a subsequent step
+  // fails. Does not modify any shared state.
   absl::StatusOr<KeyLookupResult> ProcessSingleField(
       const encrypted_match_task_internal::EncryptedMatchKey& key,
       absl::string_view decrypted_val, const CryptoKeyInterface& crypto_key,
-      const backend::MatchRequest& request,
-      std::optional<absl::string_view> country_code_hint = std::nullopt) const;
+      const backend::MatchRequest& request, absl::string_view encryption_type,
+      const std::shared_ptr<LoggerInterface>& logger,
+      std::optional<absl::string_view> country_code_hint,
+      std::vector<backend::UserDataDiagnostics>& diagnostics_out) const;
 
   // Processes `deferred_phones` with ProcessSingleField, using the hint of
   // their data record in `country_code_hints` (keyed by data record index) if
@@ -270,7 +274,8 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
       absl::Span<const DeferredPhone> deferred_phones,
       const absl::flat_hash_map<int, std::string>& country_code_hints,
       const CryptoKeyInterface& crypto_key,
-      const backend::MatchRequest& request,
+      const backend::MatchRequest& request, absl::string_view encryption_type,
+      const std::shared_ptr<LoggerInterface>& logger,
       backend::LookupServiceRequest& lookup_request,
       std::vector<KeyOutcome>& outcomes) const;
 
@@ -279,11 +284,13 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
   // normalized with `country_code_hint` (see
   // UserDataNormalizer::NormalizeAndHashPhoneNumber). Returns an error if
   // `field_type` is not an email or phone number, or if normalization or
-  // hashing fails.
+  // hashing fails. If `outcome` is non-null, it is populated with the
+  // normalization outcome.
   absl::StatusOr<std::string> NormalizeAndHashSingleField(
       backend::FieldType field_type, absl::string_view decrypted_value,
       std::optional<absl::string_view> country_code_hint,
-      const backend::UserDataNormalizerOptions& normalizer_options) const;
+      const backend::UserDataNormalizerOptions& normalizer_options,
+      NormalizationOutcome* outcome = nullptr) const;
 
   // Helper to handle reconstruction, hashing, and encryption of composite
   // fields. Requires decrypted field pairs. When plaintext PII auto-detection
@@ -291,13 +298,28 @@ class KmsEncryptedMatchTask : public MatchTaskInterface {
   // normalized and its names are hashed; otherwise, only its country and zip
   // code are normalized. In either case, the address parts are then
   // concatenated, the resulting string is hashed, and the hash is encrypted
-  // with `crypto_key`. Does not modify any shared state.
+  // with `crypto_key`. Populates `diagnostics_out` in
+  // [first_name, last_name, country_code, zip_code] order when format
+  // detection runs, even if a subsequent step fails. Does not modify any
+  // shared state.
   absl::StatusOr<KeyLookupResult> ProcessCompositeField(
       absl::Span<const std::pair<backend::FieldType, absl::string_view>>
           decrypted_fields,
       const encrypted_match_task_internal::KeyIndex& key_index,
       const CryptoKeyInterface& crypto_key,
-      const backend::MatchRequest& request) const;
+      const backend::MatchRequest& request, absl::string_view encryption_type,
+      const std::shared_ptr<LoggerInterface>& logger,
+      std::vector<backend::UserDataDiagnostics>& diagnostics_out) const;
+
+  // Publishes a single PII format detection or plaintext normalization counter
+  // metric (with count = 1) via `metric_client_`.
+  void RecordPiiCounterMetric(const std::shared_ptr<LoggerInterface>& logger,
+                              absl::string_view metric_name,
+                              absl::string_view application,
+                              absl::string_view encryption_type,
+                              absl::string_view pii_field_type,
+                              absl::string_view outcome_label,
+                              absl::string_view outcome_value) const;
 
   // Helper to populate the coordinator info for an encryption key.
   template <typename T>

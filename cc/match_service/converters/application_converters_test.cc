@@ -85,6 +85,16 @@ TEST(ApplicationConvertersTest, ToBackendConvertsCloudStaging) {
   EXPECT_EQ(out, backend::APPLICATION_CLOUD_STAGING);
 }
 
+TEST(ApplicationConvertersTest, ToBackendConvertsTeeInternalTesting) {
+  api::v1::Application in = api::v1::APPLICATION_TEE_INTERNAL_TESTING;
+  backend::Application out;
+
+  absl::Status status = ToBackend(in, out);
+
+  EXPECT_THAT(status, IsOk());
+  EXPECT_EQ(out, backend::APPLICATION_TEE_INTERNAL_TESTING);
+}
+
 TEST(ApplicationConvertersTest, ToApiConvertsUnspecified) {
   backend::Application in = backend::APPLICATION_UNSPECIFIED;
   api::v1::Application out;
@@ -143,6 +153,16 @@ TEST(ApplicationConvertersTest, ToApiConvertsCloudStaging) {
 
   EXPECT_THAT(status, IsOk());
   EXPECT_EQ(out, api::v1::APPLICATION_CLOUD_STAGING);
+}
+
+TEST(ApplicationConvertersTest, ToApiConvertsTeeInternalTesting) {
+  backend::Application in = backend::APPLICATION_TEE_INTERNAL_TESTING;
+  api::v1::Application out;
+
+  absl::Status status = ToApi(in, out);
+
+  EXPECT_THAT(status, IsOk());
+  EXPECT_EQ(out, api::v1::APPLICATION_TEE_INTERNAL_TESTING);
 }
 
 }  // namespace google::confidential_match::match_service

@@ -46,6 +46,9 @@ absl::Status ToBackend(const api::v1::Application& in,
     case api::v1::APPLICATION_CLOUD_STAGING:
       out = backend::APPLICATION_CLOUD_STAGING;
       return absl::OkStatus();
+    case api::v1::APPLICATION_TEE_INTERNAL_TESTING:
+      out = backend::APPLICATION_TEE_INTERNAL_TESTING;
+      return absl::OkStatus();
     default:
       return Status(
           Error::CONVERTER_PARSE_ERROR,
@@ -72,6 +75,9 @@ absl::Status ToApi(const backend::Application& in, api::v1::Application& out) {
       return absl::OkStatus();
     case backend::APPLICATION_CLOUD_STAGING:
       out = api::v1::APPLICATION_CLOUD_STAGING;
+      return absl::OkStatus();
+    case backend::APPLICATION_TEE_INTERNAL_TESTING:
+      out = api::v1::APPLICATION_TEE_INTERNAL_TESTING;
       return absl::OkStatus();
     default:
       return Status(
