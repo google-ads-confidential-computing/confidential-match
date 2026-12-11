@@ -475,6 +475,12 @@ message NameNormalizerOptions {
 
   // Optional: Whether to remove numbers, whitespace, and special characters.
   bool remove_numbers_and_special_chars = 2 [default = false];
+
+  // Optional: Whether to use Unicode default lowercasing and Unicode
+  // whitespace/BOM trimming (falling back to legacy ASCII normalization on
+  // invalid UTF-8). When false, legacy ASCII-only lowercasing and whitespace
+  // trimming are used.
+  bool use_unicode_lowercasing = 3 [default = true];
 }
 
 // Options for normalizing plaintext email addresses. Fields that are not set
