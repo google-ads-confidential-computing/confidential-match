@@ -156,10 +156,8 @@ class UserDataNormalizer {
   //
   // If `outcomes` is non-null, its per-subfield outcomes are written only on
   // success (`kNormalizedModified`, `kNormalizedUnchanged`, or
-  // `kFallbackUnnormalized` for names/zip codes when normalization fails or
-  // falls back; `country_code` is always `kNormalizedModified` or
-  // `kNormalizedUnchanged`). Trimming whitespace from a name counts as
-  // `kNormalizedModified`.
+  // `kFallbackUnnormalized` when normalization fails or falls back). Trimming
+  // whitespace from a name counts as `kNormalizedModified`.
   absl::StatusOr<std::vector<std::string>> NormalizeAndHashCompositeAddress(
       const std::vector<std::string>& address_parts,
       const backend::UserDataNormalizerOptions& options,

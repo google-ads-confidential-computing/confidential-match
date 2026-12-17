@@ -54,18 +54,31 @@ constexpr size_t kAddressCountryCodeIndex = 2;
 constexpr size_t kAddressZipCodeIndex = 3;
 constexpr size_t kNumAddressParts = 4;
 
+// Resolves a best-effort normalization result against `original` and records
+// the normalization outcome if `outcome` is non-null.
+std::string ResolveNormalizationResult(
+    ExecutionResultOr<std::string> normalized_or, absl::string_view original,
+    NormalizationOutcome* outcome) {
+  if (!normalized_or.has_value()) {
+    if (outcome != nullptr) {
+      *outcome = NormalizationOutcome::kFallbackUnnormalized;
+    }
+    return std::string(original);
+  }
+  if (outcome != nullptr) {
+    *outcome = (*normalized_or == original)
+                   ? NormalizationOutcome::kNormalizedUnchanged
+                   : NormalizationOutcome::kNormalizedModified;
+  }
+  return std::move(*normalized_or);
+}
+
 // Canonicalizes a country name or code to a lowercase ISO-3166 alpha-2 code
 // where possible. Unknown countries are returned trimmed and lowercased.
 std::string NormalizeCountryCode(absl::string_view country,
                                  NormalizationOutcome* outcome = nullptr) {
-  std::string normalized =
-      scp::cpio::NormalizeCountryCode(std::string(country));
-  if (outcome != nullptr) {
-    *outcome = (normalized == country)
-                   ? NormalizationOutcome::kNormalizedUnchanged
-                   : NormalizationOutcome::kNormalizedModified;
-  }
-  return normalized;
+  return ResolveNormalizationResult(
+      scp::cpio::NormalizeCountryCode(std::string(country)), country, outcome);
 }
 
 // Maps the email normalizer options to SCP's email normalization options.
@@ -100,25 +113,6 @@ scp::cpio::NormalizeZipCodeOptions ToScpNormalizeZipCodeOptions(
   scp_options.truncate_us_zip_code = options.truncate_us_zip_code();
   scp_options.fail_on_empty = options.fall_back_to_unnormalized_if_empty();
   return scp_options;
-}
-
-// Resolves a best-effort normalization result against `original` and records
-// the normalization outcome if `outcome` is non-null.
-std::string ResolveNormalizationResult(
-    ExecutionResultOr<std::string> normalized_or, absl::string_view original,
-    NormalizationOutcome* outcome) {
-  if (!normalized_or.has_value()) {
-    if (outcome != nullptr) {
-      *outcome = NormalizationOutcome::kFallbackUnnormalized;
-    }
-    return std::string(original);
-  }
-  if (outcome != nullptr) {
-    *outcome = (*normalized_or == original)
-                   ? NormalizationOutcome::kNormalizedUnchanged
-                   : NormalizationOutcome::kNormalizedModified;
-  }
-  return std::move(*normalized_or);
 }
 
 // Normalizes the zip code of an address. `country_code` is the canonicalized

@@ -438,15 +438,15 @@ TEST_F(UserDataNormalizerTest,
        AddressNamesEmptyAfterNormalizationFallBackToTrimmedName) {
   options_.mutable_name_normalizer_options()
       ->set_remove_numbers_and_special_chars(true);
-  std::vector<std::string> parts = {"123", "--", "us", "94043"};
-  std::vector<std::string> padded = {" 123 ", "\t--\n", "us", "94043"};
+  std::vector<std::string> parts = {"123", "!!", "us", "94043"};
+  std::vector<std::string> padded = {" 123 ", "\t!!\n", "us", "94043"};
 
   EXPECT_THAT(
       normalizer_.NormalizeAndHashCompositeAddress(parts, options_),
-      IsOkAndHolds(ElementsAre(Hash("123"), Hash("--"), "us", "94043")));
+      IsOkAndHolds(ElementsAre(Hash("123"), Hash("!!"), "us", "94043")));
   EXPECT_THAT(
       normalizer_.NormalizeAndHashCompositeAddress(padded, options_),
-      IsOkAndHolds(ElementsAre(Hash("123"), Hash("--"), "us", "94043")));
+      IsOkAndHolds(ElementsAre(Hash("123"), Hash("!!"), "us", "94043")));
 }
 
 TEST_F(UserDataNormalizerTest, AddressNonAsciiNameLowercased) {
@@ -617,7 +617,7 @@ TEST_F(UserDataNormalizerTest, CompositeAddressReportsNormalizationOutcomes) {
                   {"123", "", "us", "---"}, options_, &fallback_outcomes),
               IsOk());
   EXPECT_EQ(fallback_outcomes.first_name,
-            NormalizationOutcome::kNormalizedUnchanged);
+            NormalizationOutcome::kFallbackUnnormalized);
   EXPECT_EQ(fallback_outcomes.last_name,
             NormalizationOutcome::kNormalizedUnchanged);
   EXPECT_EQ(fallback_outcomes.country_code,
@@ -634,6 +634,17 @@ TEST_F(UserDataNormalizerTest, CompositeAddressReportsNormalizationOutcomes) {
             NormalizationOutcome::kNormalizedModified);
   EXPECT_EQ(whitespace_name_outcomes.last_name,
             NormalizationOutcome::kNormalizedUnchanged);
+
+  CompositeAddressNormalizationOutcomes padded_and_unicode_ws_outcomes;
+  EXPECT_THAT(
+      normalizer_.NormalizeAndHashCompositeAddress(
+          {" 123 ", "\uFEFF\u00A0", "us", "94043"}, options_,
+          &padded_and_unicode_ws_outcomes),
+      IsOk());
+  EXPECT_EQ(padded_and_unicode_ws_outcomes.first_name,
+            NormalizationOutcome::kFallbackUnnormalized);
+  EXPECT_EQ(padded_and_unicode_ws_outcomes.last_name,
+            NormalizationOutcome::kFallbackUnnormalized);
 }
 
 }  // namespace

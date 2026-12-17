@@ -58,8 +58,8 @@ message GetCurrentShardingSchemeResponse {
 
     // Map of lowercase regional group identifier (e.g., "global", "eu") to the
     // load balancer address URI for the shard. Omitted/empty when regional
-    // group URIs are disabled, in which case callers fall back to
-    // server_address_uri.
+    // group URIs are not configured or disabled, in which case callers fall
+    // back to server_address_uri.
     map<string, string> regional_group_server_address_uris = 3;
   }
   // A list of shard objects for the sharding scheme.
