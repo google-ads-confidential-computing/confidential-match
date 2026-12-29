@@ -16,6 +16,7 @@ syntax = "proto3";
 
 package google.confidential_match.lookup_server.proto_backend;
 
+import "protos/core/data_value.proto";
 import "protos/core/key_value.proto";
 
 option java_package = "com.google.cm.lookupserver.backend";
@@ -26,7 +27,12 @@ message MatchDataRow {
   // The key associated with the data used for matching.
   string key = 1;
 
+  // To be deprecated on the ingest path in favor of compact_associated_data
+  // after migration is complete.
   // Metadata associated with the row.
   // This can include type, user IDs, or any arbitrary information.
   repeated KeyValue associated_data = 2;
+
+  // Compact representation of associated data for the row.
+  CompactAssociatedData compact_associated_data = 3;
 }

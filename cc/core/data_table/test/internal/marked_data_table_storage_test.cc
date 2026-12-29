@@ -33,14 +33,13 @@
 #include "gmock/gmock.h"
 #include "include/gtest/gtest.h"
 #include "protos/core/data_value.pb.h"
-#include "protos/core/data_value_internal.pb.h"
+#include "protos/core/packed_data_value_group.pb.h"
 #include "public/core/interface/execution_result.h"
 
 namespace google::confidential_match {
 
 using ::google::confidential_match::CompactAssociatedData;
 using ::google::confidential_match::DataValue;
-using ::google::confidential_match::DataValueInternal;
 using ::google::confidential_match::PackedDataValueGroup;
 using ::google::confidential_match::PiiType;
 using ::google::scp::core::ExecutionResult;
@@ -79,152 +78,49 @@ class MarkedDataTableStorageTest
 
 INSTANTIATE_TEST_SUITE_P(MarkedDataTableStorageTests,
                          MarkedDataTableStorageTest,
-                         testing::Values(DataTableStorageMode::kLegacyVector,
-                                         DataTableStorageMode::kPackedTbb,
+                         testing::Values(DataTableStorageMode::kPackedTbb,
                                          DataTableStorageMode::kShardedArena));
 
-TEST_P(MarkedDataTableStorageTest, InsertSingleReturnsSuccess) {
+TEST_P(MarkedDataTableStorageTest, ReplaceNonexistentReturnsSuccess) {
   EXPECT_EQ(data_table_.storage_mode(), GetParam());
   DataValue data_value;
   data_value.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-
-  ExecutionResult result = data_table_.Insert(kHash, data_value_internal);
-
-  EXPECT_SUCCESS(result);
-}
-
-TEST_P(MarkedDataTableStorageTest, InsertMultipleReturnsSuccess) {
-  DataValue data_value;
-  data_value.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
 
   DataValue data_value2;
   data_value2.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value;
-  data_value_internal2.set_version_id(2);
 
-  ExecutionResult data_value_result =
-      data_table_.Insert(kHash, data_value_internal);
-  ExecutionResult data_value2_result =
-      data_table_.Insert(kHash, data_value_internal2);
-
-  EXPECT_SUCCESS(data_value_result);
-  EXPECT_SUCCESS(data_value2_result);
-}
-
-TEST_P(MarkedDataTableStorageTest, InsertDuplicateReturnsSuccess) {
-  DataValue data_value;
-  data_value.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  DataValueInternal duplicate;
-  duplicate.CopyFrom(data_value_internal);
-
-  ExecutionResult data_value_result =
-      data_table_.Insert(kHash, data_value_internal);
-  ExecutionResult duplicate_result = data_table_.Insert(kHash, duplicate);
-
-  EXPECT_SUCCESS(data_value_result);
-  EXPECT_SUCCESS(duplicate_result);
-}
-
-TEST_P(MarkedDataTableStorageTest,
-       InsertDuplicateWithDifferentVersionReturnsSuccess) {
-  DataValue data_value;
-  data_value.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  DataValueInternal duplicate;
-  duplicate.set_version_id(2);
-  duplicate.CopyFrom(data_value_internal);
-
-  ExecutionResult data_value_result =
-      data_table_.Insert(kHash, data_value_internal);
-  ExecutionResult duplicate_result = data_table_.Insert(kHash, duplicate);
-
-  EXPECT_SUCCESS(data_value_result);
-  EXPECT_SUCCESS(duplicate_result);
-}
-
-TEST_P(MarkedDataTableStorageTest, InsertHashKeyInvalidLengthReturnsError) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
+  std::vector<DataValue> data_values = {data_value, data_value2};
 
   ExecutionResult result =
-      data_table_.Insert(kHashKeyInvalidLength, data_value_internal);
-
-  EXPECT_THAT(result,
-              ResultIs(FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE)));
-}
-
-TEST_P(MarkedDataTableStorageTest, ReplaceNonexistentReturnsSuccess) {
-  DataValue data_value;
-  data_value.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-
-  DataValue data_value2;
-  data_value2.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
-  data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value;
-  data_value_internal2.set_version_id(2);
-
-  std::vector<DataValueInternal> data_values = {data_value_internal,
-                                                data_value_internal2};
-
-  ExecutionResult result = data_table_.Replace(kHash, data_values);
+      data_table_.Replace(kHash, data_values, /*version_id=*/1);
 
   EXPECT_SUCCESS(result);
-  std::vector<DataValueInternal> out;
+  std::vector<DataValue> out;
   EXPECT_SUCCESS(data_table_.Find(kHash, out));
-  EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(data_value_internal),
-                                        EqualsProto(data_value_internal2)));
+  EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(data_value),
+                                        EqualsProto(data_value2)));
 }
 
 TEST_P(MarkedDataTableStorageTest, ReplaceExistingReturnsSuccess) {
   DataValue data_value;
   data_value.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
 
   DataValue data_value2;
   data_value2.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value;
-  data_value_internal2.set_version_id(2);
-  std::vector<DataValueInternal> data_values = {data_value_internal2};
+  std::vector<DataValue> data_values = {data_value2};
 
-  ExecutionResult result = data_table_.Replace(kHash, data_values);
+  ExecutionResult result =
+      data_table_.Replace(kHash, data_values, /*version_id=*/2);
 
   EXPECT_SUCCESS(result);
-  std::vector<DataValueInternal> out;
+  std::vector<DataValue> out;
   EXPECT_SUCCESS(data_table_.Find(kHash, out));
-  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value_internal2)));
+  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value2)));
 }
 
 TEST_P(MarkedDataTableStorageTest, ReplaceHashKeyInvalidLengthReturnsError) {
@@ -232,13 +128,10 @@ TEST_P(MarkedDataTableStorageTest, ReplaceHashKeyInvalidLengthReturnsError) {
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  std::vector<DataValueInternal> data_values = {data_value_internal};
+  std::vector<DataValue> data_values = {data_value};
 
   ExecutionResult result =
-      data_table_.Replace(kHashKeyInvalidLength, data_values);
+      data_table_.Replace(kHashKeyInvalidLength, data_values, /*version_id=*/1);
 
   EXPECT_THAT(result,
               ResultIs(FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE)));
@@ -249,10 +142,7 @@ TEST_P(MarkedDataTableStorageTest, FindExistingRecordReturnsSuccess) {
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash, out);
@@ -266,10 +156,7 @@ TEST_P(MarkedDataTableStorageTest, FindNonexistentRecordReturnsError) {
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash2, out);
@@ -288,75 +175,17 @@ TEST_P(MarkedDataTableStorageTest,
       ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
 }
 
-TEST_P(MarkedDataTableStorageTest,
-       FindSingleRecordMultipleVersionsReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value;
-  data_value_internal2.set_version_id(2);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
-
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(read_result);
-  EXPECT_EQ(out.size(), 1);
-  EXPECT_EQ(out[0].associated_data(0).key(), kEncryptedGaiaIdKey);
-  EXPECT_EQ(out[0].associated_data(0).bytes_value(), "1");
-  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value)));
-}
-
 TEST_P(MarkedDataTableStorageTest, FindMultipleRecordsSameHashReturnsSuccess) {
   DataValue data_value;
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
-
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(read_result);
-  EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(data_value),
-                                        EqualsProto(data_value2)));
-}
-
-TEST_P(MarkedDataTableStorageTest,
-       FindMultipleRecordsDifferentVersionsReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(2);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value, data_value2},
+                                     /*version_id=*/1));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash, out);
@@ -372,18 +201,12 @@ TEST_P(MarkedDataTableStorageTest,
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(2);
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value_internal2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash2, {data_value2}, /*version_id=*/2));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash, out);
@@ -396,65 +219,18 @@ TEST_P(MarkedDataTableStorageTest,
   EXPECT_THAT(out2, ElementsAre(EqualsProto(data_value2)));
 }
 
-TEST_P(MarkedDataTableStorageTest, FindInternalMultipleRecordsReturnsSuccess) {
+TEST_P(MarkedDataTableStorageTest,
+       EraseUnmatchedVersionsMatchingVersionKeepsEntryReturnsSuccess) {
   DataValue data_value;
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(2);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
-  DataValue data_value3;
-  *data_value3.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value3.mutable_associated_data(0)->set_bytes_value("3");
-  DataValueInternal data_value_internal3;
-  *data_value_internal3.mutable_data_value() = data_value3;
-  data_value_internal3.set_version_id(3);
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value_internal3));
-
-  std::vector<DataValueInternal> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(read_result);
-  EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(data_value_internal),
-                                        EqualsProto(data_value_internal2)));
-}
-
-TEST_P(MarkedDataTableStorageTest, EraseUnmatchedVersionsReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(2);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
-  DataValue data_value3;
-  *data_value3.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value3.mutable_associated_data(0)->set_bytes_value("3");
-  DataValueInternal data_value_internal3;
-  *data_value_internal3.mutable_data_value() = data_value3;
-  data_value_internal3.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal3));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value, data_value2},
+                                     /*version_id=*/1));
 
   ExecutionResult erase_result = data_table_.EraseUnmatchedVersions(kHash, 1);
 
@@ -462,7 +238,7 @@ TEST_P(MarkedDataTableStorageTest, EraseUnmatchedVersionsReturnsSuccess) {
   std::vector<DataValue> out;
   EXPECT_SUCCESS(data_table_.Find(kHash, out));
   EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(data_value),
-                                        EqualsProto(data_value3)));
+                                        EqualsProto(data_value2)));
 }
 
 TEST_P(MarkedDataTableStorageTest,
@@ -471,36 +247,22 @@ TEST_P(MarkedDataTableStorageTest,
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(2);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
-  DataValue data_value3;
-  *data_value3.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value3.mutable_associated_data(0)->set_bytes_value("3");
-  DataValueInternal data_value_internal3;
-  *data_value_internal3.mutable_data_value() = data_value3;
-  data_value_internal3.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value_internal3));
+  EXPECT_SUCCESS(data_table_.Replace(kHash2, {data_value2}, /*version_id=*/1));
 
-  ExecutionResult erase_result = data_table_.EraseUnmatchedVersions(kHash, 2);
+  EXPECT_SUCCESS(data_table_.EraseUnmatchedVersions(kHash, 2));
 
-  EXPECT_SUCCESS(erase_result);
   std::vector<DataValue> out;
-  EXPECT_SUCCESS(data_table_.Find(kHash, out));
-  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value2)));
+  EXPECT_THAT(
+      data_table_.Find(kHash, out),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
   std::vector<DataValue> out2;
   EXPECT_SUCCESS(data_table_.Find(kHash2, out2));
-  EXPECT_THAT(out2, ElementsAre(EqualsProto(data_value3)));
+  EXPECT_THAT(out2, ElementsAre(EqualsProto(data_value2)));
 }
 
 TEST_P(MarkedDataTableStorageTest,
@@ -509,18 +271,7 @@ TEST_P(MarkedDataTableStorageTest,
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
 
   ExecutionResult erase_result = data_table_.EraseUnmatchedVersions(kHash, 0);
 
@@ -538,138 +289,9 @@ TEST_P(MarkedDataTableStorageTest,
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
 
   ExecutionResult erase_result = data_table_.EraseUnmatchedVersions(kHash2, 1);
-
-  EXPECT_THAT(
-      erase_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-}
-
-TEST_P(MarkedDataTableStorageTest, EraseAllReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value_internal2));
-  DataValue data_value3;
-  *data_value3.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value3.mutable_associated_data(0)->set_bytes_value("3");
-  DataValueInternal data_value_internal3;
-  *data_value_internal3.mutable_data_value() = data_value3;
-  data_value_internal3.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal3));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash);
-
-  EXPECT_SUCCESS(erase_result);
-  std::vector<DataValue> out;
-  EXPECT_EQ(data_table_.Find(kHash, out),
-            FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST));
-  EXPECT_THAT(out, IsEmpty());
-  EXPECT_SUCCESS(data_table_.Find(kHash2, out));
-  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value2)));
-}
-
-TEST_P(MarkedDataTableStorageTest, EraseNonexistentReturnsError) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash2);
-
-  EXPECT_THAT(
-      erase_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-}
-
-TEST_P(MarkedDataTableStorageTest,
-       EraseNonexistentHashKeyInvalidLengthReturnsError) {
-  ExecutionResult erase_result = data_table_.Erase(kHashKeyInvalidLength);
-  EXPECT_THAT(
-      erase_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-}
-
-TEST_P(MarkedDataTableStorageTest, EraseRecordReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal2));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash, data_value2);
-
-  EXPECT_SUCCESS(erase_result);
-  std::vector<DataValue> out;
-  EXPECT_SUCCESS(data_table_.Find(kHash, out));
-  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value)));
-}
-
-TEST_P(MarkedDataTableStorageTest, EraseRecordUnmatchedContentsReturnsError) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value2.mutable_associated_data(0)->set_bytes_value("2");
-
-  ExecutionResult erase_result = data_table_.Erase(kHash, data_value2);
-
-  EXPECT_THAT(
-      erase_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-}
-
-TEST_P(MarkedDataTableStorageTest, EraseRecordUnmatchedKeyReturnsError) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() =
-      std::string(kEncryptedGaiaIdKey);
-  data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash2, data_value);
 
   EXPECT_THAT(
       erase_result,
@@ -681,26 +303,17 @@ TEST_P(MarkedDataTableStorageTest, BeginEndIterationSuccess) {
   *data_value.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value.mutable_associated_data(0)->set_bytes_value("1");
-  DataValueInternal data_value_internal;
-  *data_value_internal.mutable_data_value() = data_value;
-  data_value_internal.set_version_id(1);
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value_internal));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}, /*version_id=*/1));
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value2.mutable_associated_data(0)->set_bytes_value("2");
-  DataValueInternal data_value_internal2;
-  *data_value_internal2.mutable_data_value() = data_value2;
-  data_value_internal2.set_version_id(2);
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value_internal2));
   DataValue data_value3;
   *data_value3.add_associated_data()->mutable_key() =
       std::string(kEncryptedGaiaIdKey);
   data_value3.mutable_associated_data(0)->set_bytes_value("3");
-  DataValueInternal data_value_internal3;
-  *data_value_internal3.mutable_data_value() = data_value3;
-  data_value_internal3.set_version_id(3);
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value_internal3));
+  EXPECT_SUCCESS(data_table_.Replace(kHash2, {data_value2, data_value3},
+                                     /*version_id=*/2));
 
   if (data_table_.storage_mode() == DataTableStorageMode::kShardedArena) {
     EXPECT_EQ(data_table_.TotalEntryCount(), 2u);
@@ -708,15 +321,8 @@ TEST_P(MarkedDataTableStorageTest, BeginEndIterationSuccess) {
   }
 
   std::vector<std::string> keys;
-  if (data_table_.storage_mode() == DataTableStorageMode::kPackedTbb) {
-    for (auto it = data_table_.Begin(); it != data_table_.End(); ++it) {
-      keys.push_back(std::string(std::begin(it->first), std::end(it->first)));
-    }
-  } else {
-    for (auto it = data_table_.LegacyBegin(); it != data_table_.LegacyEnd();
-         ++it) {
-      keys.push_back(std::string(std::begin(it->first), std::end(it->first)));
-    }
+  for (auto it = data_table_.Begin(); it != data_table_.End(); ++it) {
+    keys.push_back(std::string(std::begin(it->first), std::end(it->first)));
   }
 
   EXPECT_EQ(keys.size(), 2);
@@ -748,7 +354,6 @@ TEST_P(MarkedDataTableStorageTest,
     PackedDataValueGroup group;
     ASSERT_TRUE(group.ParseFromArray(it->second.data.get(),
                                      static_cast<int>(it->second.size)));
-    EXPECT_EQ(group.record_version_ids_size(), 0);
     EXPECT_EQ(group.records_size(), 2);
   }
 
@@ -873,7 +478,7 @@ TEST_P(MarkedDataTableStorageTest,
 }
 
 TEST(MarkedDataTableStorageShardedArenaTest,
-     RemoveUnmatchedVersionsAndCompactHandlesMixedVersionsAndEmptyShards) {
+     RemoveUnmatchedVersionsAndCompactClearsEmptiedShardArenaSlabs) {
   MarkedDataTableStorage storage(/*expected_entry_count=*/0,
                                  DataTableStorageMode::kShardedArena);
 
@@ -883,16 +488,11 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   val1.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   val1.mutable_associated_data(1)->set_bytes_value("gaia_v1");
 
-  DataValue val2;
-  val2.add_associated_data()->set_key(std::string(kPiiTypeKey));
-  val2.mutable_associated_data(0)->set_string_value("P");
-  val2.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
-  val2.mutable_associated_data(1)->set_bytes_value("gaia_v2");
-
-  // 1. Populate > 128 keys in kHash2's shard and then explicitly erase them all
-  // via Erase() so shard.index.empty() is true while shard.arena.NumSlabs() > 0
-  // and shard.index.capacity() > 128. Compaction must both release the arena
-  // slabs and shrink the empty shard index back to its baseline SOO capacity.
+  // Populate > 128 keys in kHash2's shard under version 1 and erase them all
+  // via EraseUnmatchedVersions(key, 2) so shard.index.empty() is true while
+  // shard.arena.NumSlabs() > 0 and shard.index.capacity() > 128. Compaction
+  // must both release the arena slabs and shrink the empty shard index back to
+  // its baseline SOO capacity.
   const size_t empty_index_capacity = storage.TotalIndexCapacity();
   const size_t empty_target_shard =
       MarkedDataTableStorage::GetShardIndex(kHash2);
@@ -909,7 +509,8 @@ TEST(MarkedDataTableStorageShardedArenaTest,
     EXPECT_SUCCESS(storage.Replace(key, {val1}, /*version_id=*/1));
   }
   for (const std::string& key : empty_shard_keys) {
-    EXPECT_SUCCESS(storage.Erase(key));
+    EXPECT_SUCCESS(
+        storage.EraseUnmatchedVersions(key, /*version_id_to_keep=*/2));
   }
   EXPECT_EQ(storage.TotalEntryCount(), 0u);
   EXPECT_EQ(storage.TotalLiveArenaBytes(), 0u);
@@ -921,39 +522,6 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   EXPECT_EQ(removed_from_empty, 0u);
   EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(), 0u);
   EXPECT_EQ(storage.TotalIndexCapacity(), empty_index_capacity);
-
-  // 2. Mixed-version key on kHash (versions 1 and 2) + mixed-version key on
-  // kHash2 (versions 1 and 3) when compacting to keep version 2.
-  DataValueInternal internal_v1;
-  *internal_v1.mutable_data_value() = val1;
-  internal_v1.set_version_id(1);
-  DataValueInternal internal_v2;
-  *internal_v2.mutable_data_value() = val2;
-  internal_v2.set_version_id(2);
-  DataValueInternal internal_v3;
-  *internal_v3.mutable_data_value() = val2;
-  internal_v3.set_version_id(3);
-
-  EXPECT_SUCCESS(storage.Insert(kHash, internal_v1));
-  EXPECT_SUCCESS(storage.Insert(kHash, internal_v2));
-  EXPECT_SUCCESS(storage.Insert(kHash2, internal_v1));
-  EXPECT_SUCCESS(storage.Insert(kHash2, internal_v3));
-
-  const uint64_t removed_mixed =
-      storage.RemoveUnmatchedVersionsAndCompact(/*version_id_to_keep=*/2);
-  // Both kHash (1 of 2 records removed) and kHash2 (all records removed) had
-  // outdated records cleaned.
-  EXPECT_EQ(removed_mixed, 2u);
-  EXPECT_EQ(storage.TotalEntryCount(), 1u);
-  EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(),
-            storage.TotalLiveArenaBytes());
-
-  std::vector<DataValue> out;
-  EXPECT_SUCCESS(storage.Find(kHash, out));
-  EXPECT_THAT(out, ElementsAre(EqualsProto(val2)));
-  EXPECT_THAT(
-      storage.Find(kHash2, out),
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
 }
 
 TEST(MarkedDataTableStorageShardedArenaTest,
@@ -1243,13 +811,13 @@ TEST_P(MarkedDataTableStorageTest,
                                      static_cast<int>(it->second.size)));
     ASSERT_EQ(group.records_size(), 3);
     EXPECT_EQ(group.records(0).pii_type(), PiiType::PII_TYPE_PHONE_NUMBER);
-    EXPECT_THAT(group.records(0).encrypted_gaia_id(),
+    EXPECT_THAT(group.records(0).encrypted_gaia_ids(),
                 ElementsAre("gaia_phone_1", "gaia_phone_2"));
     EXPECT_EQ(group.records(1).pii_type(), PiiType::PII_TYPE_EMAIL);
-    EXPECT_THAT(group.records(1).encrypted_gaia_id(),
+    EXPECT_THAT(group.records(1).encrypted_gaia_ids(),
                 ElementsAre("gaia_email_1"));
     EXPECT_EQ(group.records(2).pii_type(), PiiType::PII_TYPE_ADDRESS);
-    EXPECT_THAT(group.records(2).encrypted_gaia_id(),
+    EXPECT_THAT(group.records(2).encrypted_gaia_ids(),
                 ElementsAre("gaia_address_1"));
   }
 
@@ -1261,34 +829,91 @@ TEST_P(MarkedDataTableStorageTest,
 }
 
 TEST_P(MarkedDataTableStorageTest,
+       ReplaceDirectCompactAssociatedDataSkipsKeyValueConversionAndRoundTrips) {
+  CompactAssociatedData phone_compact;
+  phone_compact.set_pii_type(PiiType::PII_TYPE_PHONE_NUMBER);
+  phone_compact.add_encrypted_gaia_ids("gaia_phone_1");
+  phone_compact.add_encrypted_gaia_ids("gaia_phone_2");
+
+  CompactAssociatedData email_compact;
+  email_compact.set_pii_type(PiiType::PII_TYPE_EMAIL);
+  email_compact.add_encrypted_gaia_ids("gaia_email_1");
+
+  CompactAssociatedData address_compact;
+  address_compact.set_pii_type(PiiType::PII_TYPE_ADDRESS);
+  address_compact.add_encrypted_gaia_ids("gaia_address_1");
+
+  std::vector<CompactAssociatedData> compact_records = {
+      phone_compact, email_compact, address_compact};
+  EXPECT_SUCCESS(data_table_.Replace(kHash, compact_records, /*version_id=*/4));
+
+  if (data_table_.storage_mode() == DataTableStorageMode::kPackedTbb) {
+    auto it = data_table_.Begin();
+    ASSERT_NE(it, data_table_.End());
+    PackedDataValueGroup group;
+    ASSERT_TRUE(group.ParseFromArray(it->second.data.get(),
+                                     static_cast<int>(it->second.size)));
+    ASSERT_EQ(group.records_size(), 3);
+    EXPECT_THAT(group.records(0), EqualsProto(phone_compact));
+    EXPECT_THAT(group.records(1), EqualsProto(email_compact));
+    EXPECT_THAT(group.records(2), EqualsProto(address_compact));
+  }
+
+  DataValue expected_phone;
+  expected_phone.add_associated_data()->set_key(std::string(kPiiTypeKey));
+  expected_phone.mutable_associated_data(0)->set_string_value("P");
+  expected_phone.add_associated_data()->set_key(
+      std::string(kEncryptedGaiaIdKey));
+  expected_phone.mutable_associated_data(1)->set_bytes_value("gaia_phone_1");
+  expected_phone.add_associated_data()->set_key(
+      std::string(kEncryptedGaiaIdKey));
+  expected_phone.mutable_associated_data(2)->set_bytes_value("gaia_phone_2");
+
+  DataValue expected_email;
+  expected_email.add_associated_data()->set_key(std::string(kPiiTypeKey));
+  expected_email.mutable_associated_data(0)->set_string_value("E");
+  expected_email.add_associated_data()->set_key(
+      std::string(kEncryptedGaiaIdKey));
+  expected_email.mutable_associated_data(1)->set_bytes_value("gaia_email_1");
+
+  DataValue expected_address;
+  expected_address.add_associated_data()->set_key(std::string(kPiiTypeKey));
+  expected_address.mutable_associated_data(0)->set_string_value("A");
+  expected_address.add_associated_data()->set_key(
+      std::string(kEncryptedGaiaIdKey));
+  expected_address.mutable_associated_data(1)->set_bytes_value(
+      "gaia_address_1");
+
+  std::vector<DataValue> out;
+  EXPECT_SUCCESS(data_table_.Find(kHash, out));
+  EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(expected_phone),
+                                        EqualsProto(expected_email),
+                                        EqualsProto(expected_address)));
+}
+
+TEST_P(MarkedDataTableStorageTest,
        CompactAssociatedDataDistinguishesRecordsWithDifferentPiiTypes) {
   DataValue phone_val;
   phone_val.add_associated_data()->set_key(std::string(kPiiTypeKey));
   phone_val.mutable_associated_data(0)->set_string_value("P");
   phone_val.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   phone_val.mutable_associated_data(1)->set_bytes_value("shared_gaia_id");
-  DataValueInternal phone_internal;
-  *phone_internal.mutable_data_value() = phone_val;
-  phone_internal.set_version_id(1);
 
   DataValue email_val;
   email_val.add_associated_data()->set_key(std::string(kPiiTypeKey));
   email_val.mutable_associated_data(0)->set_string_value("E");
   email_val.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   email_val.mutable_associated_data(1)->set_bytes_value("shared_gaia_id");
-  DataValueInternal email_internal;
-  *email_internal.mutable_data_value() = email_val;
-  email_internal.set_version_id(1);
 
-  EXPECT_SUCCESS(data_table_.Insert(kHash, phone_internal));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, email_internal));
+  EXPECT_SUCCESS(
+      data_table_.Replace(kHash, {phone_val, email_val}, /*version_id=*/1));
 
   std::vector<DataValue> out;
   EXPECT_SUCCESS(data_table_.Find(kHash, out));
   EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(phone_val),
                                         EqualsProto(email_val)));
 
-  EXPECT_SUCCESS(data_table_.Erase(kHash, phone_val));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {email_val}, /*version_id=*/2));
   out.clear();
   EXPECT_SUCCESS(data_table_.Find(kHash, out));
   EXPECT_THAT(out, ElementsAre(EqualsProto(email_val)));
@@ -1315,7 +940,7 @@ TEST_P(MarkedDataTableStorageTest,
     EXPECT_GT(live_arena_bytes, kEntryArenaKeySize);
     EXPECT_LE(live_arena_bytes, kEntryArenaKeySize + 61u);
     EXPECT_LT(live_arena_bytes, kEntryArenaKeySize + data_value.ByteSizeLong());
-  } else if (data_table_.storage_mode() == DataTableStorageMode::kPackedTbb) {
+  } else {
     auto it = data_table_.Begin();
     ASSERT_NE(it, data_table_.End());
     // CompactAssociatedData inside PackedDataValueGroup is ~50 bytes (<= 61 B).
@@ -1345,12 +970,10 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   const size_t slab_medium = storage.TotalAllocatedArenaSlabBytes();
   EXPECT_GT(live_medium, kEntryArenaKeySize + 100u);
   EXPECT_EQ(slab_medium, kEntryArenaInitialSlabSize);
-
-  std::vector<DataValueInternal> out_internal;
-  EXPECT_SUCCESS(storage.Find(kHash, out_internal));
-  ASSERT_EQ(out_internal.size(), 1u);
-  EXPECT_EQ(out_internal[0].version_id(), 1u);
-  EXPECT_THAT(out_internal[0].data_value(), EqualsProto(medium_val));
+  // Confirm stored version ID is 1.
+  EXPECT_SUCCESS(
+      storage.EraseUnmatchedVersions(kHash, /*version_id_to_keep=*/1));
+  EXPECT_EQ(storage.TotalEntryCount(), 1u);
 
   // Overwrite in-place with a smaller payload: LiveBytes decreases, no new
   // arena entry is allocated, and slab capacity stays unchanged.
@@ -1378,15 +1001,12 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   EXPECT_EQ(storage.TotalLiveArenaBytes(), live_small);
   EXPECT_EQ(storage.TotalAllocatedArenaSlabBytes(), slab_medium);
 
+  // Confirm stored version ID updated to 2.
+  EXPECT_SUCCESS(
+      storage.EraseUnmatchedVersions(kHash, /*version_id_to_keep=*/2));
   std::vector<DataValue> out;
   EXPECT_SUCCESS(storage.Find(kHash, out));
   EXPECT_THAT(out, ElementsAre(EqualsProto(small_val)));
-
-  out_internal.clear();
-  EXPECT_SUCCESS(storage.Find(kHash, out_internal));
-  ASSERT_EQ(out_internal.size(), 1u);
-  EXPECT_EQ(out_internal[0].version_id(), 2u);
-  EXPECT_THAT(out_internal[0].data_value(), EqualsProto(small_val));
 
   // Overwrite with a larger payload: old entry is marked dead and a new entry
   // is allocated in the arena.
@@ -1401,15 +1021,15 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   const size_t live_large = storage.TotalLiveArenaBytes();
   EXPECT_GT(live_large, live_medium);
 
+  // Confirm stored version ID updated to 3 (not 2).
+  EXPECT_SUCCESS(
+      storage.EraseUnmatchedVersions(kHash, /*version_id_to_keep=*/3));
   out.clear();
   EXPECT_SUCCESS(storage.Find(kHash, out));
   EXPECT_THAT(out, ElementsAre(EqualsProto(large_val)));
-
-  out_internal.clear();
-  EXPECT_SUCCESS(storage.Find(kHash, out_internal));
-  ASSERT_EQ(out_internal.size(), 1u);
-  EXPECT_EQ(out_internal[0].version_id(), 3u);
-  EXPECT_THAT(out_internal[0].data_value(), EqualsProto(large_val));
+  EXPECT_SUCCESS(
+      storage.EraseUnmatchedVersions(kHash, /*version_id_to_keep=*/2));
+  EXPECT_EQ(storage.TotalEntryCount(), 0u);
 }
 
 TEST(MarkedDataTableStorageShardedArenaTest,
@@ -1435,18 +1055,6 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   EXPECT_THAT(storage.Replace(kHash, {oversized_val}, /*version_id=*/2),
               ResultIs(FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)));
 
-  DataValueInternal oversized_internal;
-  *oversized_internal.mutable_data_value() = oversized_val;
-  oversized_internal.set_version_id(2);
-  EXPECT_THAT(
-      storage.Replace(kHash2,
-                      absl::Span<const DataValueInternal>{oversized_internal}),
-      ResultIs(FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)));
-  EXPECT_THAT(storage.Insert(kHash2, oversized_internal),
-              ResultIs(FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)));
-  EXPECT_THAT(storage.Insert(kHash, oversized_internal),
-              ResultIs(FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)));
-
   // Existing entry on kHash must remain intact and unmodified.
   EXPECT_EQ(storage.TotalEntryCount(), 1u);
   EXPECT_EQ(storage.TotalLiveArenaBytes(), initial_live_bytes);
@@ -1456,61 +1064,42 @@ TEST(MarkedDataTableStorageShardedArenaTest,
 }
 
 TEST_P(MarkedDataTableStorageTest,
-       MaxSingleVersionIdAndMixedVersionEntriesRoundTripAndFilterCorrectly) {
-  constexpr uint32_t kMaxSingleVersionId = kMixedVersionId - 1;  // 254
+       MaxUint8VersionId255RoundTripsAndFiltersCorrectly) {
+  DataValue val_255;
+  val_255.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
+  val_255.mutable_associated_data(0)->set_bytes_value("v255");
 
   DataValue val_1;
   val_1.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
   val_1.mutable_associated_data(0)->set_bytes_value("v1");
 
-  DataValue val_254;
-  val_254.add_associated_data()->set_key(std::string(kEncryptedGaiaIdKey));
-  val_254.mutable_associated_data(0)->set_bytes_value("v254");
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {val_255}, /*version_id=*/255));
+  EXPECT_SUCCESS(data_table_.Replace(kHash2, {val_1}, /*version_id=*/1));
 
-  // 3-arg Replace with version_id == 1 and 254 (kMixedVersionId - 1).
-  EXPECT_SUCCESS(data_table_.Replace(kHash, {val_1}, /*version_id=*/1));
-  EXPECT_SUCCESS(data_table_.Replace(kHash2, {val_254},
-                                     /*version_id=*/kMaxSingleVersionId));
-
-  std::vector<DataValueInternal> internal_out;
-  EXPECT_SUCCESS(data_table_.Find(kHash, internal_out));
-  ASSERT_EQ(internal_out.size(), 1u);
-  EXPECT_EQ(internal_out[0].version_id(), 1u);
-
-  internal_out.clear();
-  EXPECT_SUCCESS(data_table_.Find(kHash2, internal_out));
-  ASSERT_EQ(internal_out.size(), 1u);
-  EXPECT_EQ(internal_out[0].version_id(), kMaxSingleVersionId);
-
-  // Keeping version 254 must erase kHash (version 1) and keep kHash2 (254).
-  EXPECT_SUCCESS(data_table_.EraseUnmatchedVersions(
-      kHash, /*version_id_to_keep=*/kMaxSingleVersionId));
-  EXPECT_SUCCESS(data_table_.EraseUnmatchedVersions(
-      kHash2, /*version_id_to_keep=*/kMaxSingleVersionId));
+  EXPECT_SUCCESS(
+      data_table_.EraseUnmatchedVersions(kHash, /*version_id_to_keep=*/255));
+  EXPECT_SUCCESS(
+      data_table_.EraseUnmatchedVersions(kHash2, /*version_id_to_keep=*/255));
 
   std::vector<DataValue> out;
-  EXPECT_THAT(
-      data_table_.Find(kHash, out),
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-  EXPECT_SUCCESS(data_table_.Find(kHash2, out));
-  EXPECT_THAT(out, ElementsAre(EqualsProto(val_254)));
-
-  // Mixed versions {1, 254} on the same key when keeping version 254:
-  // only val_254 must survive.
-  DataValueInternal internal_1;
-  *internal_1.mutable_data_value() = val_1;
-  internal_1.set_version_id(1);
-  DataValueInternal internal_254;
-  *internal_254.mutable_data_value() = val_254;
-  internal_254.set_version_id(kMaxSingleVersionId);
-
-  EXPECT_SUCCESS(data_table_.Replace(kHash, {internal_1, internal_254}));
-  EXPECT_SUCCESS(data_table_.EraseUnmatchedVersions(
-      kHash, /*version_id_to_keep=*/kMaxSingleVersionId));
-
-  out.clear();
   EXPECT_SUCCESS(data_table_.Find(kHash, out));
-  EXPECT_THAT(out, ElementsAre(EqualsProto(val_254)));
+  EXPECT_THAT(out, ElementsAre(EqualsProto(val_255)));
+  EXPECT_THAT(
+      data_table_.Find(kHash2, out),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+
+  if (data_table_.storage_mode() == DataTableStorageMode::kShardedArena) {
+    EXPECT_SUCCESS(data_table_.Replace(kHash2, {val_1}, /*version_id=*/1));
+    EXPECT_EQ(data_table_.RemoveUnmatchedVersionsAndCompact(
+                  /*version_id_to_keep=*/255),
+              1u);
+    out.clear();
+    EXPECT_SUCCESS(data_table_.Find(kHash, out));
+    EXPECT_THAT(out, ElementsAre(EqualsProto(val_255)));
+    EXPECT_THAT(
+        data_table_.Find(kHash2, out),
+        ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+  }
 }
 
 TEST(MarkedDataTableStorageShardedArenaTest,
@@ -1556,16 +1145,13 @@ TEST(MarkedDataTableStorageShardedArenaTest,
   std::atomic<bool> stop{false};
   std::vector<std::thread> threads;
 
-  // 4 writer threads performing Replace (smaller & larger payloads) and Erase.
+  // 4 writer threads performing Replace (smaller & larger payloads).
   for (int t = 0; t < 4; ++t) {
     threads.emplace_back([&, t]() {
       for (int iter = 0; iter < 200; ++iter) {
         const std::string& key =
             same_shard_keys[(iter + t) % same_shard_keys.size()];
-        if (iter % 5 == 0) {
-          storage.Erase(key);
-          EXPECT_SUCCESS(storage.Replace(key, {small_val}, /*version_id=*/2));
-        } else if (iter % 2 == 0) {
+        if (iter % 2 == 0) {
           EXPECT_SUCCESS(
               storage.Replace(key, {large_vals[t]}, /*version_id=*/3));
         } else {
@@ -1582,14 +1168,13 @@ TEST(MarkedDataTableStorageShardedArenaTest,
         for (const std::string& key : same_shard_keys) {
           std::vector<DataValue> out;
           ExecutionResult res = storage.Find(key, out);
-          if (res.Successful()) {
-            ASSERT_EQ(out.size(), 1u);
-            EXPECT_THAT(
-                out[0],
-                AnyOf(EqualsProto(initial_val), EqualsProto(small_val),
-                      EqualsProto(large_vals[0]), EqualsProto(large_vals[1]),
-                      EqualsProto(large_vals[2]), EqualsProto(large_vals[3])));
-          }
+          EXPECT_SUCCESS(res);
+          ASSERT_EQ(out.size(), 1u);
+          EXPECT_THAT(
+              out[0],
+              AnyOf(EqualsProto(initial_val), EqualsProto(small_val),
+                    EqualsProto(large_vals[0]), EqualsProto(large_vals[1]),
+                    EqualsProto(large_vals[2]), EqualsProto(large_vals[3])));
         }
       }
     });

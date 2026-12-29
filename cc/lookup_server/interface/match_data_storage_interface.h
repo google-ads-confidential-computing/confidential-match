@@ -24,9 +24,8 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "cc/core/interface/service_interface.h"
-#include "cc/public/core/interface/execution_result.h"
-
 #include "cc/lookup_server/interface/status_provider_interface.h"
+#include "cc/public/core/interface/execution_result.h"
 #include "protos/lookup_server/backend/data_export_info.pb.h"
 #include "protos/lookup_server/backend/match_data_row.pb.h"
 #include "protos/lookup_server/backend/sharding_scheme.pb.h"
@@ -52,7 +51,7 @@ class MatchDataStorageInterface : public scp::core::ServiceInterface,
   /**
    * @brief Starts a data update, allowing loading of a new dataset.
    *
-   * This allows the mutators (insert, erase) to be called.
+   * This allows `Replace()` to be called.
    *
    * Once all data items have been added, the caller is expected invoke
    * `FinalizeUpdate()`.
@@ -85,14 +84,6 @@ class MatchDataStorageInterface : public scp::core::ServiceInterface,
   virtual scp::core::ExecutionResult CancelUpdate() noexcept = 0;
 
   /**
-   * @brief Inserts a match data row into storage.
-   *
-   * StartUpdate() must be called before this method can be used.
-   */
-  virtual scp::core::ExecutionResult Insert(
-      const proto_backend::MatchDataRow& row) noexcept = 0;
-
-  /**
    * @brief Replaces all entries in storage for the given key with a new list
    * of rows matching the same key.
    *
@@ -101,14 +92,6 @@ class MatchDataStorageInterface : public scp::core::ServiceInterface,
   virtual scp::core::ExecutionResult Replace(
       absl::string_view key,
       absl::Span<const proto_backend::MatchDataRow> rows) noexcept = 0;
-
-  /**
-   * @brief Removes a match data row into storage.
-   *
-   * StartUpdate() must be called before this method can be used.
-   */
-  virtual scp::core::ExecutionResult Remove(
-      const proto_backend::MatchDataRow& row) noexcept = 0;
 
   /**
    * @brief Checks if an incoming request was sharded at a valid sharding

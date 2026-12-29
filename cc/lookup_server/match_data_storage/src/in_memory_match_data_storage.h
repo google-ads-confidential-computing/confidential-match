@@ -70,7 +70,7 @@ class InMemoryMatchDataStorage : public MatchDataStorageInterface {
   /**
    * @brief Starts a data update, allowing loading of a new dataset.
    *
-   * This allows the mutators (insert, erase) to be called.
+   * This allows `Replace()` to be called.
    *
    * Once all data items have been added, the caller is expected invoke
    * `FinalizeUpdate()`.
@@ -106,14 +106,6 @@ class InMemoryMatchDataStorage : public MatchDataStorageInterface {
   scp::core::ExecutionResult CancelUpdate() noexcept override;
 
   /**
-   * @brief Inserts a match data row into storage.
-   *
-   * StartUpdate() must be called before this method can be used.
-   */
-  scp::core::ExecutionResult Insert(
-      const proto_backend::MatchDataRow& row) noexcept override;
-
-  /**
    * @brief Replaces all entries in storage for the given key with a new list
    * of rows matching the same key.
    *
@@ -122,14 +114,6 @@ class InMemoryMatchDataStorage : public MatchDataStorageInterface {
   scp::core::ExecutionResult Replace(
       absl::string_view key,
       absl::Span<const proto_backend::MatchDataRow> rows) noexcept override;
-
-  /**
-   * @brief Removes a match data row into storage.
-   *
-   * StartUpdate() must be called before this method can be used.
-   */
-  scp::core::ExecutionResult Remove(
-      const proto_backend::MatchDataRow& row) noexcept override;
 
   /**
    * @brief Checks if an incoming request was sharded at a valid sharding

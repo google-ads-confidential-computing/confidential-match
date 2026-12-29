@@ -32,6 +32,7 @@ cc_test(
         "//cc/lookup_server/interface:lookup_server_interface_lib",
         "//cc/lookup_server/match_data_storage/mock:match_data_storage_mock",
         "//cc/lookup_server/match_data_storage/src:match_data_storage",
+        "//protos/core:cc_proto",
         "//protos/lookup_server/backend:cc_proto",
     ],
 )

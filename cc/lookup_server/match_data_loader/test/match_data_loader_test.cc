@@ -1230,7 +1230,7 @@ TEST_F(MatchDataLoaderTest, LoadStartUpdateFailure) {
   EXPECT_CALL(*mock_match_data_provider_, GetMatchData).Times(0);
   EXPECT_CALL(*mock_match_data_storage_, StartUpdate)
       .WillOnce(
-          Return(FailureExecutionResult(MATCH_DATA_STORAGE_INSERT_ERROR)));
+          Return(FailureExecutionResult(MATCH_DATA_STORAGE_REPLACE_ERROR)));
   EXPECT_CALL(*mock_match_data_storage_, Replace).Times(0);
   EXPECT_CALL(*mock_crypto_client_, GetCryptoKey).WillOnce(MockGetCryptoKey);
 

@@ -836,30 +836,6 @@ ExecutionResult LookupServer::LoadParameters() noexcept {
     parameters_.storage_hash_bucket_count_ = storage_hash_bucket_count;
   }
 
-  bool enable_packed_storage;
-  if (!parameter_client_->GetBool(kEnablePackedStorage, enable_packed_storage)
-           .Successful()) {
-    SCP_WARNING(kComponentName, kZeroUuid,
-                absl::StrFormat(
-                    "Failed to fetch %s from parameter client. Trying env vars",
-                    kEnablePackedStorage));
-    ExecutionResult result = config_provider_->Get(
-        std::string(kEnablePackedStorage), enable_packed_storage);
-    if (!result.Successful()) {
-      SCP_WARNING(kComponentName, kZeroUuid,
-                  absl::StrFormat(
-                      "Failed to read whether to enable packed storage, using "
-                      "default of %s.",
-                      parameters_.enable_packed_storage ? "true" : "false"));
-    } else {
-      parameters_.enable_packed_storage = enable_packed_storage;
-    }
-  } else {
-    parameters_.enable_packed_storage = enable_packed_storage;
-  }
-  SCP_INFO(kComponentName, kZeroUuid, "Using enable_packed_storage value: %s",
-           parameters_.enable_packed_storage ? "true" : "false");
-
   bool enable_sharded_arena_storage;
   if (!parameter_client_
            ->GetBool(kEnableShardedArenaStorage, enable_sharded_arena_storage)
@@ -1324,9 +1300,7 @@ ExecutionResult LookupServer::CreateComponents() noexcept {
   const DataTableStorageMode storage_mode =
       parameters_.enable_sharded_arena_storage
           ? DataTableStorageMode::kShardedArena
-          : (parameters_.enable_packed_storage
-                 ? DataTableStorageMode::kPackedTbb
-                 : DataTableStorageMode::kLegacyVector);
+          : DataTableStorageMode::kPackedTbb;
   match_data_storage_ = std::make_shared<InMemoryMatchDataStorage>(
       parameters_.storage_hash_bucket_count_, storage_mode);
   match_data_loader_ = std::make_shared<MatchDataLoader>(

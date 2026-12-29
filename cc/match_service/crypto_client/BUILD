@@ -114,32 +114,6 @@ cc_library(
 )
 
 cc_library(
-    name = "aead_crypto_client",
-    srcs = ["aead_crypto_client.cc"],
-    hdrs = ["aead_crypto_client.h"],
-    deps = [
-        ":aead_crypto_key",
-        ":crypto_client_interface",
-        ":tink_utils",
-        "//cc/core/async",
-        "//cc/core/error:status_macros",
-        "//cc/core/logger",
-        "//cc/external:absl_bind_front",
-        "//cc/external:absl_status",
-        "//cc/external:absl_str_format",
-        "//cc/external:absl_strings",
-        "//cc/external:google_protobuf",
-        "//cc/external:scp_core_interface_lib",
-        "//cc/external:tink_cc",
-        "//cc/external:tink_cc_cleartext_keyset_handle",
-        "//cc/match_service/error",
-        "//cc/match_service/kms_client:kms_client_interface",
-        "//protos/core:cc_proto",
-        "//protos/match_service/backend:error_cc_proto",
-    ],
-)
-
-cc_library(
     name = "cpio_aead_crypto_client",
     srcs = ["cpio_aead_crypto_client.cc"],
     hdrs = ["cpio_aead_crypto_client.h"],
@@ -247,33 +221,6 @@ cc_library(
         "//cc/external:google_protobuf",
         "//cc/external:scp_core_interface_lib",
         "//protos/core:cc_proto",
-    ],
-)
-
-cc_test(
-    name = "aead_crypto_client_test",
-    size = "small",
-    srcs = ["aead_crypto_client_test.cc"],
-    deps = [
-        ":aead_crypto_client",
-        ":aead_crypto_key",
-        ":crypto_key_interface",
-        "//cc/core/error:status_macros",
-        "//cc/external:absl_status_matchers",
-        "//cc/external:absl_str_format",
-        "//cc/external:google_gtest_main",
-        "//cc/external:scp_core_execution_result_matchers",
-        "//cc/external:scp_core_http2_client_mock",
-        "//cc/external:scp_core_interface_lib",
-        "//cc/external:scp_core_test_utils",
-        "//cc/external:tink_cc",
-        "//cc/external:tink_cc_mock_aead",
-        "//cc/external:tink_cc_proto",
-        "//cc/match_service/error",
-        "//cc/match_service/kms_client:kms_client_interface",
-        "//cc/match_service/kms_client:mock_kms_client",
-        "//protos/core:cc_proto",
-        "//protos/match_service/backend:error_cc_proto",
     ],
 )
 

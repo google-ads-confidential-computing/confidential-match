@@ -25,10 +25,6 @@ namespace google::confidential_match {
 // Registers component code as 0x0001 for concurrent data table.
 REGISTER_COMPONENT_CODE(DATA_TABLE, 0x0001)
 
-DEFINE_ERROR_CODE(DATA_TABLE_ENTRY_ALREADY_EXISTS, DATA_TABLE, 0x0001,
-                  "The entry already exists in the concurrent map.",
-                  google::scp::core::errors::HttpStatusCode::CONFLICT)
-
 DEFINE_ERROR_CODE(DATA_TABLE_ENTRY_DOES_NOT_EXIST, DATA_TABLE, 0x0002,
                   "The entry does not exist.",
                   google::scp::core::errors::HttpStatusCode::NOT_FOUND)

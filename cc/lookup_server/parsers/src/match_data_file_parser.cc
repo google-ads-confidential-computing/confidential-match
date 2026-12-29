@@ -25,19 +25,20 @@
 #include "cc/core/common/uuid/src/uuid.h"
 #include "cc/core/interface/async_context.h"
 #include "cc/core/interface/errors.h"
-#include "cc/public/core/interface/execution_result_macros.h"
-#include "cc/public/core/interface/execution_result_or_macros.h"
-
 #include "cc/lookup_server/converters/src/key_value_converter.h"
 #include "cc/lookup_server/interface/crypto_key_interface.h"
 #include "cc/lookup_server/parsers/src/error_codes.h"
 #include "cc/lookup_server/types/match_data_group.h"
+#include "cc/public/core/interface/execution_result_macros.h"
+#include "cc/public/core/interface/execution_result_or_macros.h"
+#include "protos/core/data_value.pb.h"
 #include "protos/lookup_server/backend/exporter_data_row.pb.h"
 #include "protos/lookup_server/backend/match_data_row.pb.h"
 
 namespace google::confidential_match::lookup_server {
 namespace {
 
+using ::google::confidential_match::CompactAssociatedData;
 using ::google::confidential_match::lookup_server::proto_backend::
     ExporterAssociatedData;
 using ::google::confidential_match::lookup_server::proto_backend::
@@ -57,21 +58,36 @@ constexpr absl::string_view kComponentName = "MatchDataFileParser";
 constexpr char kDelimiter = '\n';
 
 // Builds a MatchDataGroup from an ExporterDataRow, appending to the output
-// vector. Returns a result indicating whether the operation was successful.
-ExecutionResult BuildMatchDataGroup(const ExporterDataRow& exporter_data_row,
+// vector. Supports dual-reading either compact_associated_data (preferred when
+// present, forwarded directly without KeyValue conversion) or legacy
+// associated_data (KeyValue).
+ExecutionResult BuildMatchDataGroup(ExporterDataRow exporter_data_row,
                                     std::vector<MatchDataGroup>& out) {
   MatchDataGroup match_data_group;
 
-  for (const ExporterAssociatedData& associated_data :
-       exporter_data_row.associated_data()) {
-    MatchDataRow match_data_row;
-    match_data_row.set_key(exporter_data_row.data_key());
-    for (const ExporterAssociatedData_KeyValue& kv :
-         associated_data.metadata()) {
-      RETURN_IF_FAILURE(
-          ConvertKeyValue(kv, *match_data_row.add_associated_data()));
+  if (!exporter_data_row.compact_associated_data().empty()) {
+    match_data_group.reserve(exporter_data_row.compact_associated_data_size());
+    for (CompactAssociatedData& compact_data :
+         *exporter_data_row.mutable_compact_associated_data()) {
+      MatchDataRow match_data_row;
+      match_data_row.set_key(exporter_data_row.data_key());
+      *match_data_row.mutable_compact_associated_data() =
+          std::move(compact_data);
+      match_data_group.push_back(std::move(match_data_row));
     }
-    match_data_group.push_back(std::move(match_data_row));
+  } else {
+    match_data_group.reserve(exporter_data_row.associated_data_size());
+    for (const ExporterAssociatedData& associated_data :
+         exporter_data_row.associated_data()) {
+      MatchDataRow match_data_row;
+      match_data_row.set_key(exporter_data_row.data_key());
+      for (const ExporterAssociatedData_KeyValue& kv :
+           associated_data.metadata()) {
+        RETURN_IF_FAILURE(
+            ConvertKeyValue(kv, *match_data_row.add_associated_data()));
+      }
+      match_data_group.push_back(std::move(match_data_row));
+    }
   }
 
   out.push_back(std::move(match_data_group));
@@ -102,7 +118,7 @@ ExecutionResult ParseMatchDataGroup(
     return FailureExecutionResult(PARSER_INVALID_PROTO_DATA);
   }
 
-  return BuildMatchDataGroup(exporter_data_row, out);
+  return BuildMatchDataGroup(std::move(exporter_data_row), out);
 }
 
 }  // namespace

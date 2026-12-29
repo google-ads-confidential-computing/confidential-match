@@ -34,6 +34,16 @@ absl::Status ToBackend(const api::v1::MatchRequestOptions& in,
 absl::Status ToApi(const backend::MatchRequestOptions& in,
                    api::v1::MatchRequestOptions& out);
 
+// Converts an API FeatureFlagOptions to the backend format. Only the fields
+// that are set in `in` are copied, so unset fields stay unset in `out`.
+absl::Status ToBackend(const api::v1::FeatureFlagOptions& in,
+                       backend::FeatureFlagOptions& out);
+
+// Converts a backend FeatureFlagOptions to the API format. Only the fields
+// that are set in `in` are copied, so unset fields stay unset in `out`.
+absl::Status ToApi(const backend::FeatureFlagOptions& in,
+                   api::v1::FeatureFlagOptions& out);
+
 // Converts an API UserDataNormalizerOptions to the backend format. Only the
 // sub-messages that are set in `in` are copied, and within each, only the
 // fields that are set, so unset fields stay unset in `out` and read as their

@@ -15,6 +15,8 @@
 #include "cc/core/data_table/src/marked_data_table.h"
 
 #include <atomic>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,11 +29,11 @@
 #include "cc/core/data_table/src/error_codes.h"
 #include "cc/public/core/interface/execution_result.h"
 #include "protos/core/data_value.pb.h"
-#include "protos/core/data_value_internal.pb.h"
 
 namespace google::confidential_match {
 namespace {
 
+using ::google::confidential_match::CompactAssociatedData;
 using ::google::confidential_match::DataValue;
 using ::google::scp::core::ExecutionResult;
 using ::google::scp::core::FailureExecutionResult;
@@ -41,30 +43,6 @@ using ::google::scp::core::common::kZeroUuid;
 constexpr absl::string_view kComponentName = "MarkedDataTable";
 // Controls how often to log when removing outdated versions from table.
 constexpr uint32_t kLogTableCleaningProgressEveryN = 10000000;
-
-// Helper to construct an internal data value.
-DataValueInternal BuildDataValueInternal(const DataValue& data_value,
-                                         uint32_t version_id) {
-  DataValueInternal data_value_internal;
-  data_value_internal.mutable_data_value()->CopyFrom(data_value);
-  data_value_internal.set_version_id(version_id);
-  return data_value_internal;
-}
-
-// Checks if a vector of serialized internal data values all contain the same
-// version identifier as the one provided.
-bool CheckAllDataMatchesVersion(
-    const std::vector<std::string>& serialized_data_value_internals,
-    uint32_t target_version_id) {
-  for (const auto& serialized : serialized_data_value_internals) {
-    DataValueInternal data_value_internal;
-    data_value_internal.ParseFromString(serialized);
-    if (data_value_internal.version_id() != target_version_id) {
-      return false;
-    }
-  }
-  return true;
-}
 
 }  // namespace
 
@@ -222,74 +200,43 @@ ExecutionResult MarkedDataTable::CancelUpdate() noexcept {
   return SuccessExecutionResult();
 }
 
-ExecutionResult MarkedDataTable::Insert(absl::string_view key,
-                                        const DataValue& data_value) noexcept {
+ExecutionResult MarkedDataTable::GetPendingVersionId(
+    uint32_t& version_id) noexcept {
   if (update_state_.load() != UpdateState::kUpdatingData) {
     ExecutionResult result =
         FailureExecutionResult(VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS);
     SCP_ERROR(
         kComponentName, kZeroUuid, result,
-        absl::StrFormat("Failed to insert data, update not in progress or not "
+        absl::StrFormat("Failed to replace data, update not in progress or not "
                         "in correct state. (Current state: '%d')",
                         static_cast<std::underlying_type<UpdateState>::type>(
                             update_state_.load())));
     return result;
   }
 
-  uint32_t version_id = version_id_to_dataset_id_.right.at(pending_dataset_id_);
-  return data_table_.Insert(key,
-                            BuildDataValueInternal(data_value, version_id));
+  version_id = version_id_to_dataset_id_.right.at(pending_dataset_id_);
+  return SuccessExecutionResult();
 }
 
 ExecutionResult MarkedDataTable::Replace(
     absl::string_view key, absl::Span<const DataValue> data_values) noexcept {
-  if (update_state_.load() != UpdateState::kUpdatingData) {
-    ExecutionResult result =
-        FailureExecutionResult(VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS);
-    SCP_ERROR(
-        kComponentName, kZeroUuid, result,
-        absl::StrFormat("Failed to insert data, update not in progress or not "
-                        "in correct state. (Current state: '%d')",
-                        static_cast<std::underlying_type<UpdateState>::type>(
-                            update_state_.load())));
+  uint32_t version_id = 0;
+  ExecutionResult result = GetPendingVersionId(version_id);
+  if (!result.Successful()) {
     return result;
   }
-
-  uint32_t version_id = version_id_to_dataset_id_.right.at(pending_dataset_id_);
   return data_table_.Replace(key, data_values, version_id);
 }
 
-ExecutionResult MarkedDataTable::Erase(absl::string_view key) noexcept {
-  if (update_state_.load() != UpdateState::kUpdatingData) {
-    ExecutionResult result =
-        FailureExecutionResult(VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS);
-    SCP_ERROR(
-        kComponentName, kZeroUuid, result,
-        absl::StrFormat("Failed to erase data, update not in progress or not "
-                        "in correct state. (Current state: '%d')",
-                        static_cast<std::underlying_type<UpdateState>::type>(
-                            update_state_.load())));
+ExecutionResult MarkedDataTable::Replace(
+    absl::string_view key,
+    absl::Span<const CompactAssociatedData> compact_records) noexcept {
+  uint32_t version_id = 0;
+  ExecutionResult result = GetPendingVersionId(version_id);
+  if (!result.Successful()) {
     return result;
   }
-
-  return data_table_.Erase(key);
-}
-
-ExecutionResult MarkedDataTable::Erase(
-    absl::string_view key, const DataValue& data_value_to_erase) noexcept {
-  if (update_state_.load() != UpdateState::kUpdatingData) {
-    ExecutionResult result =
-        FailureExecutionResult(VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS);
-    SCP_ERROR(
-        kComponentName, kZeroUuid, result,
-        absl::StrFormat("Failed to erase data, update not in progress or not "
-                        "in correct state. (Current state: '%d')",
-                        static_cast<std::underlying_type<UpdateState>::type>(
-                            update_state_.load())));
-    return result;
-  }
-
-  return data_table_.Erase(key, data_value_to_erase);
+  return data_table_.Replace(key, compact_records, version_id);
 }
 
 std::string MarkedDataTable::GetDatasetId() noexcept {
@@ -331,34 +278,17 @@ uint64_t MarkedDataTable::RemoveUnmatchedDataEntries(
   // data removal pass. Required because making updates while iterating is not
   // concurrent-safe
   uint64_t num_keys_searched = 0;
-  if (data_table_.storage_mode() == DataTableStorageMode::kPackedTbb) {
-    for (auto it = data_table_.Begin(); it != data_table_.End(); ++it) {
-      if (it->second.version_id != version_id_to_keep) {
-        keys_to_remove.push_back(it->first);
-      }
-      ++num_keys_searched;
-
-      if (num_keys_searched % kLogTableCleaningProgressEveryN == 0) {
-        SCP_INFO(kComponentName, kZeroUuid,
-                 absl::StrFormat("Searching for outdated entries... "
-                                 "(checked: %d, outdated: %d)",
-                                 num_keys_searched, keys_to_remove.size()));
-      }
+  for (auto it = data_table_.Begin(); it != data_table_.End(); ++it) {
+    if (it->second.version_id != version_id_to_keep) {
+      keys_to_remove.push_back(it->first);
     }
-  } else {
-    for (auto it = data_table_.LegacyBegin(); it != data_table_.LegacyEnd();
-         ++it) {
-      if (!CheckAllDataMatchesVersion(it->second, version_id_to_keep)) {
-        keys_to_remove.push_back(it->first);
-      }
-      ++num_keys_searched;
+    ++num_keys_searched;
 
-      if (num_keys_searched % kLogTableCleaningProgressEveryN == 0) {
-        SCP_INFO(kComponentName, kZeroUuid,
-                 absl::StrFormat("Searching for outdated entries... "
-                                 "(checked: %d, outdated: %d)",
-                                 num_keys_searched, keys_to_remove.size()));
-      }
+    if (num_keys_searched % kLogTableCleaningProgressEveryN == 0) {
+      SCP_INFO(kComponentName, kZeroUuid,
+               absl::StrFormat("Searching for outdated entries... "
+                               "(checked: %d, outdated: %d)",
+                               num_keys_searched, keys_to_remove.size()));
     }
   }
   SCP_INFO(kComponentName, kZeroUuid,
@@ -397,10 +327,10 @@ uint32_t MarkedDataTable::GetOrCreateVersionId(
     ++version_id;
   }
 
-  // If >254 consecutive updates with distinct dataset IDs were canceled
+  // If >255 consecutive updates with distinct dataset IDs were canceled
   // without a single FinalizeUpdate(), purge any partial entries from those
-  // canceled updates and reclaim their version IDs so version_id stays < 255.
-  if (version_id >= kMixedVersionId) {
+  // canceled updates and reclaim their version IDs so version_id stays <= 255.
+  if (version_id > std::numeric_limits<uint8_t>::max()) {
     const std::string active_dataset_id = GetDatasetId();
     RemoveUnmatchedDataEntries(active_dataset_id);
     ClearAllVersionDatasetIdMappingsExcept(active_dataset_id);
@@ -409,9 +339,8 @@ uint32_t MarkedDataTable::GetOrCreateVersionId(
       ++version_id;
     }
   }
-  CHECK_LT(version_id, kMixedVersionId)
-      << "Dataset version ID must be < " << static_cast<int>(kMixedVersionId)
-      << " to fit in 8-bit ArenaIndexEntry::version_id.";
+  CHECK_LE(version_id, std::numeric_limits<uint8_t>::max())
+      << "Dataset version ID must fit in 8-bit ArenaIndexEntry::version_id.";
 
   version_id_to_dataset_id_.insert(
       boost::bimap<uint32_t, std::string>::value_type(version_id,

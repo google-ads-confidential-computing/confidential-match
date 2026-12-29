@@ -1,5 +1,21 @@
 # Confidential Match Source Code Releases
 
+## Dec 29, 2026
+
+*   Version: v1.653.0
+*   Lookup Service
+    *   Image Digest:
+        sha256:5f5c393c11dde438e41a28b5e9ed3792ad1102878ac77fc702cfce4b8514b1f2
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/lookup_server_gcp_signature@sha256:eb1cad34c12772601f9a640cca2c4b234671e63c25c7fd38460363e51a6026be)
+*   Match Request Processor
+    *   Image Digest:
+        sha256:ec18fa491b2929b0414b8443b416271187d3a3fb57006117affbf6eb2583f197
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/mrp_app_gcp_signature@sha256:5bced9341901bbbad60008d0b9e8a5b337b138c7c86fb81b35f6af81295934e3)
+*   Match Service
+    *   Image Digest:
+        sha256:8c1121c0b22ce985de622f2c7eb83eb4c0633c2da00f24e9dbb2c2f4f697ae43
+    *   [Signature](https://us-docker.pkg.dev/admcloud-cfm-public/docker-repo-signatures/match_service_gcp_signature@sha256:c01b98be763f25938a4d1a0865c776f7dfb90dd01381e7982716970ad5adc514)
+
 ## Dec 17, 2026
 
 *   Version: v1.639.0

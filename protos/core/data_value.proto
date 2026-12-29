@@ -21,6 +21,30 @@ import "protos/core/key_value.proto";
 option java_package = "com.google.cm.core";
 option java_outer_classname = "DataValueProto";
 
+// Type of personally identifiable information (PII) associated with a record.
+//
+// This enum must match against the `PiiType` enum defined within Match Data
+// Exporter in order for data to be deserialized correctly.
+enum PiiType {
+  PII_TYPE_UNSPECIFIED = 0;
+  PII_TYPE_PHONE_NUMBER = 1;
+  PII_TYPE_EMAIL = 2;
+  PII_TYPE_ADDRESS = 3;
+}
+
+// Compact representation of associated data for a single DataValue record.
+//
+// This proto must match against the `CompactAssociatedData` proto defined
+// within Match Data Exporter in order for data to be deserialized correctly.
+message CompactAssociatedData {
+  // Type of personally identifiable information (PII) associated with the
+  // record.
+  PiiType pii_type = 1;
+
+  // Encrypted Gaia IDs associated with the record.
+  repeated bytes encrypted_gaia_ids = 2;
+}
+
 // A single data record representing a matched user used for internal storage.
 message DataValue {
   // Metadata key-value pairs for the data value.

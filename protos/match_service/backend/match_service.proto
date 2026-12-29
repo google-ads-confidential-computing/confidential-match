@@ -439,6 +439,19 @@ message MatchRequestOptions {
   // Optional: Regional group identifier (e.g. "eu") for regional TEE routing
   // and sharding scheme selection.
   string regional_group = 3;
+
+  // Optional: Per-request feature/rollout flags. Fields that are not set use
+  // their declared defaults.
+  FeatureFlagOptions feature_flag_options = 4;
+}
+
+// Per-request feature/rollout flags. Fields that are not set use their
+// declared defaults.
+message FeatureFlagOptions {
+  // Optional: Whether to skip Lookup Service calls and short-circuit hashes of
+  // invalid strings (e.g., empty string "") in match tasks as unmatched (also
+  // skips Tink encryption for blank composite addresses).
+  bool enable_skip_lookup_for_hash_of_invalid_string = 1 [default = false];
 }
 
 // Options for normalizing plaintext PII in decrypted match keys. Fields that

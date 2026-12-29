@@ -42,7 +42,6 @@ cc_library(
         "//cc/external:absl_str_format",
         "//cc/external:absl_strings",
         "//cc/external:absl_synchronization",
-        "//cc/external:google_protobuf",
         "//cc/external:onetbb",
         "//cc/external:scp_core_global_logger_lib",
         "//cc/external:scp_core_interface_lib",

@@ -1268,7 +1268,7 @@ void KmsEncryptedMatchTask::Match(
         absl::bind_front(&KmsEncryptedMatchTask::OnGroupCryptoKeyReady, this,
                          state, key_group, i);
 
-    // We default to using the AeadCryptoClient. If the key_group is using
+    // We default to using the CpioAeadCryptoClient. If the key_group is using
     // coordinator keys, we will use the appropriate HybridCryptoClient.
     CryptoClientInterface* crypto_client =
         core_key_info->has_coordinator_key_info() ? hybrid_crypto_client_

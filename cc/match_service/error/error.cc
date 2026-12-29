@@ -256,8 +256,6 @@ ExternalError::Reason ToExternalErrorReason(
     case backend::Error::INVALID_HASHED_VALUE:
       return ExternalError::INVALID_MATCH_KEY_FIELD;
     case backend::Error::DECRYPTION_ERROR:
-    case backend::Error::KMS_CLIENT_ERROR:
-    case backend::Error::CACHED_KMS_CLIENT_ERROR:
       return ExternalError::DECRYPTION_ERROR;
     case backend::Error::ENCRYPTION_ERROR:
       return ExternalError::ENCRYPTION_ERROR;

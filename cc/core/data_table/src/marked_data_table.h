@@ -24,7 +24,6 @@
 
 #include <boost/bimap.hpp>
 
-#include "absl/base/attributes.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -33,7 +32,6 @@
 #include "cc/core/data_table/src/internal/marked_data_table_storage.h"
 #include "cc/public/core/interface/execution_result.h"
 #include "protos/core/data_value.pb.h"
-#include "protos/core/data_value_internal.pb.h"
 
 namespace google::confidential_match {
 
@@ -52,8 +50,8 @@ namespace google::confidential_match {
  *  2. Adding (or removing) elements to the table by calling mutators
  *  3. Calling FinalizeUpdate()/CancelUpdate() at the end of the process.
  *
- * At most one data update process is allowed to run at a time, though the
- * calls to Insert(), Replace(), and Erase() can be done concurrently.
+ * At most one data update process is allowed to run at a time, though calls to
+ * Replace() can be done concurrently.
  */
 class MarkedDataTable {
  public:
@@ -83,7 +81,7 @@ class MarkedDataTable {
   /**
    * @brief Starts a new version of data, allowing loading of the next dataset.
    *
-   * This allows the mutators (insert, replace, erase) to be called.
+   * This allows `Replace()` to be called.
    *
    * Once all data items have been added, the caller is expected invoke
    * `FinalizeUpdate()` to drop the previous dataset, or `CancelUpdate()` to
@@ -120,24 +118,10 @@ class MarkedDataTable {
   scp::core::ExecutionResult CancelUpdate() noexcept;
 
   /**
-   * @brief Inserts a data value into the data table.
-   *
-   * The caller must call `StartUpdate()` before inserting elements.
-   *
-   * @deprecated Use Replace(key, data_values) instead.
-   * @param key the key associated with the data value (eg. SHA-256 hash)
-   * @param data_value the data value to insert
-   * @return ExecutionResult the result of the operation
-   */
-  ABSL_DEPRECATED("Use Replace(key, data_values) instead.")
-  scp::core::ExecutionResult Insert(absl::string_view key,
-                                    const DataValue& data_value) noexcept;
-
-  /**
    * @brief Replaces all data values for a key with the provided values, or
    * creates a new entry if the key doesn't currently exist.
    *
-   * The caller must call `StartUpdate()` before inserting elements.
+   * The caller must call `StartUpdate()` before replacing elements.
    *
    * @param key the key associated with the data value (eg. SHA-256 hash)
    * @param data_values the data values to replace with
@@ -147,34 +131,19 @@ class MarkedDataTable {
       absl::string_view key, absl::Span<const DataValue> data_values) noexcept;
 
   /**
-   * @brief Erases all data values for the key.
+   * @brief Replaces all data values for a key with the provided compact
+   * associated data records, or creates a new entry if the key doesn't
+   * currently exist.
    *
-   * Returns a failure result if the key does not exist in the table.
+   * The caller must call `StartUpdate()` before replacing elements.
    *
-   * The caller must call `StartUpdate()` before erasing elements.
-   *
-   * @param key the key associated with the data value(s) (eg. SHA-256 hash)
-   * @return ExecutionResult the result of the operation
-   */
-  scp::core::ExecutionResult Erase(absl::string_view key) noexcept;
-
-  /**
-   * @brief Erases a specific data value matching any version under the
-   * provided key.
-   *
-   * Returns a failure result if the data value does not exist in the table
-   * under the provided key.
-   *
-   * The caller must call `StartUpdate()` before erasing elements.
-   *
-   * @deprecated Use Erase(key) instead.
    * @param key the key associated with the data value (eg. SHA-256 hash)
-   * @param data_value_to_erase the data value to erase
+   * @param compact_records the compact associated data records to replace with
    * @return ExecutionResult the result of the operation
    */
-  ABSL_DEPRECATED("Use Erase(key) instead.")
-  scp::core::ExecutionResult Erase(
-      absl::string_view key, const DataValue& data_value_to_erase) noexcept;
+  scp::core::ExecutionResult Replace(
+      absl::string_view key,
+      absl::Span<const CompactAssociatedData> compact_records) noexcept;
 
   /**
    * Gets the identifier for the dataset that's currently stored in the table.
@@ -207,6 +176,16 @@ class MarkedDataTable {
     kUpdatingData,
     kFinalizingUpdate,
   };
+
+  /**
+   * @brief Validates that a dataset update is in progress and retrieves the
+   * version ID for the pending dataset.
+   *
+   * @param version_id output parameter populated with the pending version ID
+   * @return ExecutionResult success if an update is in progress, failure
+   * otherwise
+   */
+  scp::core::ExecutionResult GetPendingVersionId(uint32_t& version_id) noexcept;
 
   /**
    * @brief Helper to remove all table entries whose version ID doesn't match
@@ -254,7 +233,8 @@ class MarkedDataTable {
   boost::bimap<uint32_t, std::string> version_id_to_dataset_id_;
   // Tracks the next potentially available version ID to associate with a
   // dataset ID. Still need to check if the ID is in use before associating it.
-  // Using lower numbers reduces space utilization when the proto is serialized.
+  // Reusing lower numbers after FinalizeUpdate() keeps version IDs within the
+  // 8-bit ArenaIndexEntry::version_id range.
   uint32_t next_potential_version_id_ = 0;
 
   // Lock used to protect changes to the dataset identifier values.

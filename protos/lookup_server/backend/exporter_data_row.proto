@@ -16,6 +16,8 @@ syntax = "proto3";
 
 package google.confidential_match.lookup_server.proto_backend;
 
+import "protos/core/data_value.proto";
+
 option java_package = "com.google.cm.lookupserver.backend";
 option java_outer_classname = "ExporterDataRowProto";
 
@@ -27,10 +29,17 @@ message ExporterDataRow {
   // The key associated with the data used for matching.
   bytes data_key = 1;
 
+  // To be deprecated in favor of compact_associated_data after migration is
+  // complete.
   // All match data associated with the key.
   repeated ExporterAssociatedData associated_data = 2;
+
+  // Compact representation of all match data associated with the key.
+  repeated CompactAssociatedData compact_associated_data = 3;
 }
 
+// To be deprecated in favor of CompactAssociatedData after migration is
+// complete.
 // Represents all data associated with a single match record.
 message ExporterAssociatedData {
   // Metadata associated with the row.

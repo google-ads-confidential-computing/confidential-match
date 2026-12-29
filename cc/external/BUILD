@@ -27,6 +27,11 @@ alias(
 )
 
 alias(
+    name = "absl_base_log_severity",
+    actual = "@com_google_absl//absl/base:log_severity",
+)
+
+alias(
     name = "absl_check",
     actual = "@com_google_absl//absl/log:check",
 )
@@ -69,14 +74,39 @@ alias(
 )
 
 alias(
+    name = "absl_log_globals",
+    actual = "@com_google_absl//absl/log:globals",
+)
+
+alias(
     name = "absl_log_initialize",
     actual = "@com_google_absl//absl/log:initialize",
     tags = ["manual"],
 )
 
 alias(
+    name = "absl_log_log_entry",
+    actual = "@com_google_absl//absl/log:log_entry",
+)
+
+alias(
     name = "absl_log_scoped_mock_log",
     actual = "@com_google_absl//absl/log:scoped_mock_log",
+)
+
+alias(
+    name = "absl_log_sink",
+    actual = "@com_google_absl//absl/log:log_sink",
+)
+
+alias(
+    name = "absl_log_sink_registry",
+    actual = "@com_google_absl//absl/log:log_sink_registry",
+)
+
+alias(
+    name = "absl_no_destructor",
+    actual = "@com_google_absl//absl/base:no_destructor",
 )
 
 alias(

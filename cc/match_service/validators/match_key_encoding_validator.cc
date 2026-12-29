@@ -30,6 +30,15 @@ using ::google::confidential_match::match_service::backend::Error;
 
 namespace {
 
+// Base64-encoded SHA-256 digests of known invalid/placeholder strings
+// (currently only ""). Includes both padded and unpadded Base64 variants.
+constexpr absl::string_view kInvalidStringSha256Base64[] = {
+    // Padded Base64-encoded SHA-256 digest of the empty string ("").
+    "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+    // Unpadded Base64-encoded SHA-256 digest of the empty string ("").
+    "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+};
+
 absl::Status ValidateBase64(absl::string_view match_key) {
   std::string decoded;
   if (!absl::Base64Unescape(match_key, &decoded)) {
@@ -75,6 +84,15 @@ absl::Status ValidateMatchKeyEncoding(backend::MatchKeyEncoding encoding,
       return Status(Error::INTERNAL_ERROR,
                     "Got unexpected match key encoding.");
   }
+}
+
+bool IsBase64Sha256OfInvalidString(absl::string_view value) {
+  for (absl::string_view invalid_hash : kInvalidStringSha256Base64) {
+    if (value == invalid_hash) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace google::confidential_match::match_service

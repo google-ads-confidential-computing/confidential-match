@@ -20,12 +20,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
-#include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/hash/hash.h"
@@ -37,7 +34,7 @@
 #include "cc/public/core/interface/execution_result.h"
 #include "oneapi/tbb/concurrent_hash_map.h"
 #include "protos/core/data_value.pb.h"
-#include "protos/core/data_value_internal.pb.h"
+#include "protos/core/packed_data_value_group.pb.h"
 
 namespace google::confidential_match {
 
@@ -46,13 +43,6 @@ inline constexpr size_t kMarkedDataTableKeyLength = 32;
 
 // Number of independent cache-line-aligned shards (2^12 = 4096).
 inline constexpr size_t kNumMarkedDataTableShards = 4096;
-
-// Sentinel version ID in `ArenaIndexEntry::version_id` and
-// `PackedValueBuffer::version_id` indicating that a key's
-// `PackedDataValueGroup` stores per-record version IDs in
-// `PackedDataValueGroup::record_version_ids` (only populated by deprecated
-// single-row Insert() or multi-version DataValueInternal Replace()).
-inline constexpr uint8_t kMixedVersionId = std::numeric_limits<uint8_t>::max();
 
 // Compact 16-byte buffer storing serialized PackedDataValueGroup bytes and
 // the snapshot version ID for a single key (used when OneTBB packed storage is
@@ -101,9 +91,6 @@ class MarkedDataTableStorage {
   using MarkedDataTableImpl = oneapi::tbb::concurrent_hash_map<
       std::array<char, kMarkedDataTableKeyLength>, PackedValueBuffer,
       CharArrayHashCompare>;
-  using LegacyMarkedDataTableImpl = oneapi::tbb::concurrent_hash_map<
-      std::array<char, kMarkedDataTableKeyLength>, std::vector<std::string>,
-      CharArrayHashCompare>;
 
  public:
   using KeyArray = std::array<char, kMarkedDataTableKeyLength>;
@@ -119,22 +106,6 @@ class MarkedDataTableStorage {
   DataTableStorageMode storage_mode() const noexcept { return storage_mode_; }
 
   /**
-   * @brief Inserts a data value into the data table.
-   *
-   * If an entry with the same data value already exists, the version of
-   * that entry is updated to the version of the provided data value and
-   * success is returned.
-   *
-   * @deprecated Use Replace(key, data_values, version_id) instead.
-   * @param key the key associated with the data value (eg. SHA-256 hash)
-   * @param data_value the internal data value to insert
-   * @return ExecutionResult the result of the operation
-   */
-  ABSL_DEPRECATED("Use Replace(key, data_values, version_id) instead.")
-  scp::core::ExecutionResult Insert(
-      absl::string_view key, const DataValueInternal& data_value) noexcept;
-
-  /**
    * @brief Replaces all data values for a key with the provided values and
    * version ID, or creates a new entry if the key doesn't currently exist.
    *
@@ -148,16 +119,22 @@ class MarkedDataTableStorage {
                                      uint32_t version_id) noexcept;
 
   /**
-   * @brief Replaces all data values for a key with the provided values, or
-   * creates a new entry if the key doesn't currently exist.
+   * @brief Replaces all data values for a key with the provided compact
+   * associated data records and version ID, or creates a new entry if the key
+   * doesn't currently exist.
+   *
+   * Skips KeyValue-to-CompactAssociatedData conversion when the caller already
+   * holds compact records.
    *
    * @param key the key associated with the data value (eg. SHA-256 hash)
-   * @param data_values the internal data values to replace with
+   * @param compact_records the compact associated data records to replace with
+   * @param version_id the snapshot version ID for the dataset update
    * @return ExecutionResult the result of the operation
    */
   scp::core::ExecutionResult Replace(
       absl::string_view key,
-      absl::Span<const DataValueInternal> data_values) noexcept;
+      absl::Span<const CompactAssociatedData> compact_records,
+      uint32_t version_id) noexcept;
 
   /**
    * @brief Finds all data values for the provided key.
@@ -170,19 +147,6 @@ class MarkedDataTableStorage {
    */
   scp::core::ExecutionResult Find(absl::string_view key,
                                   std::vector<DataValue>& out) const noexcept;
-
-  /**
-   * @brief Finds all internal data values for the provided key.
-   *
-   * Returns a failure result if the key does not exist in the table.
-   *
-   * @param key the key associated with the data value(s) (eg. SHA-256 hash)
-   * @param out a vector appended with the internal data values for the key
-   * @return ExecutionResult the result of the operation
-   */
-  scp::core::ExecutionResult Find(
-      absl::string_view key,
-      std::vector<DataValueInternal>& out) const noexcept;
 
   /**
    * @brief Erases all data values for the key whose version does not
@@ -215,31 +179,6 @@ class MarkedDataTableStorage {
    */
   static void PurgeUnusedMemory() noexcept;
 
-  /**
-   * @brief Erases all data values for the key.
-   *
-   * Returns a failure result if the key does not exist in the table.
-   *
-   * @param key the key associated with the data value(s) (eg. SHA-256 hash)
-   * @return ExecutionResult the result of the operation
-   */
-  scp::core::ExecutionResult Erase(absl::string_view key) noexcept;
-
-  /**
-   * @brief Erases a specific data value under the provided key.
-   *
-   * Returns a failure result if the data value does not exist in the table
-   * under the provided key.
-   *
-   * @deprecated Use Erase(key) instead.
-   * @param key the key associated with the data value (eg. SHA-256 hash)
-   * @param data_value_to_erase the data value to erase
-   * @return ExecutionResult the result of the operation
-   */
-  ABSL_DEPRECATED("Use Erase(key) instead.")
-  scp::core::ExecutionResult Erase(
-      absl::string_view key, const DataValue& data_value_to_erase) noexcept;
-
   /** @brief Returns the total number of keys currently stored across shards. */
   size_t TotalEntryCount() const noexcept;
 
@@ -267,8 +206,6 @@ class MarkedDataTableStorage {
 
   MarkedDataTableImpl::iterator Begin() noexcept;
   MarkedDataTableImpl::iterator End() noexcept;
-  LegacyMarkedDataTableImpl::iterator LegacyBegin() noexcept;
-  LegacyMarkedDataTableImpl::iterator LegacyEnd() noexcept;
 
  private:
   struct ArenaKeyHash {
@@ -316,6 +253,10 @@ class MarkedDataTableStorage {
   using ShardIndexIterator =
       absl::flat_hash_set<ArenaIndexEntry, ArenaKeyHash, ArenaKeyEq>::iterator;
 
+  scp::core::ExecutionResult ReplacePackedGroup(
+      absl::string_view key, const PackedDataValueGroup& group,
+      uint32_t version_id) noexcept;
+
   static scp::core::ExecutionResult UpsertShardEntry(
       Shard& shard, ShardIndexIterator it, absl::string_view key,
       absl::string_view serialized, uint8_t version_id) noexcept
@@ -325,8 +266,6 @@ class MarkedDataTableStorage {
   std::unique_ptr<Shard[]> shards_;
   // Table used to store match data when storage_mode_ == kPackedTbb.
   MarkedDataTableImpl concurrent_map_;
-  // Table used to store match data when storage_mode_ == kLegacyVector.
-  LegacyMarkedDataTableImpl legacy_concurrent_map_;
 };
 
 }  // namespace google::confidential_match

@@ -23,10 +23,9 @@
 
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "cc/lookup_server/interface/match_data_storage_interface.h"
 #include "cc/public/core/interface/execution_result.h"
 #include "gmock/gmock.h"
-
-#include "cc/lookup_server/interface/match_data_storage_interface.h"
 #include "protos/lookup_server/backend/data_export_info.pb.h"
 #include "protos/lookup_server/backend/match_data_row.pb.h"
 #include "protos/lookup_server/backend/service_status.pb.h"
@@ -49,14 +48,10 @@ class MockMatchDataStorage : public MatchDataStorageInterface {
               (noexcept, override));
   MOCK_METHOD(scp::core::ExecutionResult, CancelUpdate, (),
               (noexcept, override));
-  MOCK_METHOD(scp::core::ExecutionResult, Insert,
-              (const proto_backend::MatchDataRow& row), (noexcept, override));
   MOCK_METHOD(scp::core::ExecutionResult, Replace,
               (absl::string_view key,
                absl::Span<const proto_backend::MatchDataRow> rows),
               (noexcept, override));
-  MOCK_METHOD(scp::core::ExecutionResult, Remove,
-              (const proto_backend::MatchDataRow& row), (noexcept, override));
   MOCK_METHOD(bool, IsValidRequestScheme,
               (const proto_backend::ShardingScheme& row), (noexcept, override));
   MOCK_METHOD(std::string, GetDatasetId, (), (noexcept, override));

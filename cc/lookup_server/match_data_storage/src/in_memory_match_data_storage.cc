@@ -23,10 +23,9 @@
 #include "absl/strings/string_view.h"
 #include "cc/core/common/global_logger/src/global_logger.h"
 #include "cc/core/common/uuid/src/uuid.h"
-#include "cc/public/core/interface/execution_result.h"
-
 #include "cc/core/data_table/src/error_codes.h"
 #include "cc/lookup_server/match_data_storage/src/error_codes.h"
+#include "cc/public/core/interface/execution_result.h"
 #include "protos/core/data_value.pb.h"
 #include "protos/lookup_server/backend/data_export_info.pb.h"
 #include "protos/lookup_server/backend/match_data_row.pb.h"
@@ -36,6 +35,7 @@
 namespace google::confidential_match::lookup_server {
 namespace {
 
+using ::google::confidential_match::CompactAssociatedData;
 using ::google::confidential_match::lookup_server::proto_backend::
     DataExportInfo;
 using ::google::confidential_match::lookup_server::proto_backend::MatchDataRow;
@@ -158,48 +158,10 @@ ExecutionResult InMemoryMatchDataStorage::CancelUpdate() noexcept {
   return data_table_.CancelUpdate();
 }
 
-ExecutionResult InMemoryMatchDataStorage::Insert(
-    const proto_backend::MatchDataRow& row) noexcept {
-  DataValue data_value = BuildDataValue(row);
-
-  std::string raw_key;
-  if (!absl::Base64Unescape(row.key(), &raw_key)) {
-    return FailureExecutionResult(MATCH_DATA_STORAGE_INVALID_KEY_ERROR);
-  }
-
-  ExecutionResult result = data_table_.Insert(raw_key, data_value);
-  if (result == FailureExecutionResult(DATA_TABLE_ENTRY_ALREADY_EXISTS)) {
-    // Duplicate entries may be added while the table is being loaded, ignore
-    return SuccessExecutionResult();
-  } else if (result == FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)) {
-    SCP_WARNING(
-        kComponentName, kZeroUuid,
-        absl::StrFormat("Skipping row exceeding maximum arena value size. "
-                        "Key: %s",
-                        row.key()));
-    return SuccessExecutionResult();
-  } else if (result == FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE)) {
-    SCP_ERROR(kComponentName, kZeroUuid, result,
-              absl::StrFormat("Error inserting row to in-memory storage table "
-                              "due to key size. Key: %s",
-                              row.key()));
-    return FailureExecutionResult(MATCH_DATA_STORAGE_INVALID_KEY_ERROR);
-  } else if (result.status == ExecutionStatus::Retry) {
-    return result;
-  } else if (!result.Successful()) {
-    SCP_ERROR(kComponentName, kZeroUuid, result,
-              absl::StrFormat(
-                  "Error inserting row to in-memory storage table. Key: %s",
-                  row.key()));
-    return FailureExecutionResult(MATCH_DATA_STORAGE_INSERT_ERROR);
-  }
-  return SuccessExecutionResult();
-}
-
 ExecutionResult InMemoryMatchDataStorage::Replace(
     absl::string_view key, absl::Span<const MatchDataRow> rows) noexcept {
-  std::vector<DataValue> data_values;
-  data_values.reserve(rows.size());
+  bool has_compact = false;
+  bool has_legacy = false;
   for (const auto& match_data_row : rows) {
     if (match_data_row.key() != key) {
       ExecutionResult result =
@@ -210,14 +172,46 @@ ExecutionResult InMemoryMatchDataStorage::Replace(
                                 match_data_row.key(), key));
       return result;
     }
-    data_values.push_back(BuildDataValue(match_data_row));
+    if (match_data_row.has_compact_associated_data()) {
+      has_compact = true;
+    }
+    if (!match_data_row.associated_data().empty()) {
+      has_legacy = true;
+    }
+  }
+
+  if (has_compact && has_legacy) {
+    ExecutionResult result =
+        FailureExecutionResult(MATCH_DATA_STORAGE_REPLACE_ERROR);
+    SCP_ERROR(
+        kComponentName, kZeroUuid, result,
+        absl::StrFormat("Found mixed compact and legacy associated data rows "
+                        "for key: %s",
+                        key));
+    return result;
   }
 
   std::string raw_key;
   if (!absl::Base64Unescape(key, &raw_key)) {
     return FailureExecutionResult(MATCH_DATA_STORAGE_INVALID_KEY_ERROR);
   }
-  ExecutionResult result = data_table_.Replace(raw_key, data_values);
+
+  ExecutionResult result = SuccessExecutionResult();
+  if (has_compact) {
+    std::vector<CompactAssociatedData> compact_records;
+    compact_records.reserve(rows.size());
+    for (const auto& match_data_row : rows) {
+      compact_records.push_back(match_data_row.compact_associated_data());
+    }
+    result = data_table_.Replace(raw_key, compact_records);
+  } else {
+    std::vector<DataValue> data_values;
+    data_values.reserve(rows.size());
+    for (const auto& match_data_row : rows) {
+      data_values.push_back(BuildDataValue(match_data_row));
+    }
+    result = data_table_.Replace(raw_key, data_values);
+  }
 
   if (result == FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED)) {
     SCP_WARNING(
@@ -241,33 +235,6 @@ ExecutionResult InMemoryMatchDataStorage::Replace(
                   "Error replacing row within in-memory storage table. Key: %s",
                   key));
     return FailureExecutionResult(MATCH_DATA_STORAGE_REPLACE_ERROR);
-  }
-  return SuccessExecutionResult();
-}
-
-ExecutionResult InMemoryMatchDataStorage::Remove(
-    const proto_backend::MatchDataRow& row) noexcept {
-  DataValue data_value = BuildDataValue(row);
-
-  std::string raw_key;
-  if (!absl::Base64Unescape(row.key(), &raw_key)) {
-    return FailureExecutionResult(MATCH_DATA_STORAGE_INVALID_KEY_ERROR);
-  }
-
-  ExecutionResult result = data_table_.Erase(raw_key, data_value);
-  if (result == FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)) {
-    // When reprocessing a diff, we may remove more than once. Safe to ignore
-    return SuccessExecutionResult();
-  }
-  if (result.status == ExecutionStatus::Retry) {
-    return result;
-  }
-  if (!result.Successful()) {
-    SCP_ERROR(kComponentName, kZeroUuid, result,
-              absl::StrFormat(
-                  "Error removing row from in-memory storage table. Key: %s",
-                  row.key()));
-    return FailureExecutionResult(MATCH_DATA_STORAGE_REMOVE_ERROR);
   }
   return SuccessExecutionResult();
 }

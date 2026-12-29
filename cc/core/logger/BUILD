@@ -52,3 +52,30 @@ cc_test(
         "//cc/external:google_gtest_main",
     ],
 )
+
+cc_library(
+    name = "stdout_log_sink",
+    srcs = ["stdout_log_sink.cc"],
+    hdrs = ["stdout_log_sink.h"],
+    deps = [
+        "//cc/external:absl_base_log_severity",
+        "//cc/external:absl_log_globals",
+        "//cc/external:absl_log_log_entry",
+        "//cc/external:absl_log_sink",
+        "//cc/external:absl_strings",
+    ],
+)
+
+cc_test(
+    name = "stdout_log_sink_test",
+    srcs = ["stdout_log_sink_test.cc"],
+    deps = [
+        ":stdout_log_sink",
+        "//cc/external:absl_base_log_severity",
+        "//cc/external:absl_log",
+        "//cc/external:absl_log_globals",
+        "//cc/external:absl_log_sink_registry",
+        "//cc/external:google_gtest",
+        "//cc/external:google_gtest_main",
+    ],
+)

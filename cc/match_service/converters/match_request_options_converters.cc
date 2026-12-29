@@ -36,6 +36,10 @@ absl::Status ToBackend(const api::v1::MatchRequestOptions& in,
   if (in.has_regional_group()) {
     out.set_regional_group(in.regional_group());
   }
+  if (in.has_feature_flag_options()) {
+    RETURN_IF_ERROR(ToBackend(in.feature_flag_options(),
+                              *out.mutable_feature_flag_options()));
+  }
   return absl::OkStatus();
 }
 
@@ -52,6 +56,10 @@ absl::Status ToApi(const backend::MatchRequestOptions& in,
   }
   if (in.has_regional_group()) {
     out.set_regional_group(in.regional_group());
+  }
+  if (in.has_feature_flag_options()) {
+    RETURN_IF_ERROR(ToApi(in.feature_flag_options(),
+                          *out.mutable_feature_flag_options()));
   }
   return absl::OkStatus();
 }
@@ -224,6 +232,26 @@ absl::Status ToApi(const backend::PhoneNumberNormalizerOptions& in,
   out.Clear();
   if (in.has_use_country_code_hint()) {
     out.set_use_country_code_hint(in.use_country_code_hint());
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ToBackend(const api::v1::FeatureFlagOptions& in,
+                       backend::FeatureFlagOptions& out) {
+  out.Clear();
+  if (in.has_enable_skip_lookup_for_hash_of_invalid_string()) {
+    out.set_enable_skip_lookup_for_hash_of_invalid_string(
+        in.enable_skip_lookup_for_hash_of_invalid_string());
+  }
+  return absl::OkStatus();
+}
+
+absl::Status ToApi(const backend::FeatureFlagOptions& in,
+                   api::v1::FeatureFlagOptions& out) {
+  out.Clear();
+  if (in.has_enable_skip_lookup_for_hash_of_invalid_string()) {
+    out.set_enable_skip_lookup_for_hash_of_invalid_string(
+        in.enable_skip_lookup_for_hash_of_invalid_string());
   }
   return absl::OkStatus();
 }

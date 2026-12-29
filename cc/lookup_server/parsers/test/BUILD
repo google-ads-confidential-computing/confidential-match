@@ -34,6 +34,7 @@ cc_test(
         "//cc/lookup_server/crypto_client/mock:crypto_client_mock",
         "//cc/lookup_server/parsers/src:parsers_lib",
         "//cc/lookup_server/types:lookup_server_types_lib",
+        "//protos/core:cc_proto",
         "//protos/lookup_server/backend:cc_proto",
     ],
 )

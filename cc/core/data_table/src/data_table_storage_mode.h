@@ -21,8 +21,6 @@ namespace google::confidential_match {
 
 // Storage backend mode for MarkedDataTable and MarkedDataTableStorage.
 enum class DataTableStorageMode {
-  // Legacy OneTBB concurrent_hash_map<KeyArray, std::vector<std::string>>.
-  kLegacyVector,
   // OneTBB concurrent_hash_map<KeyArray, PackedValueBuffer>.
   kPackedTbb,
   // 4096-shard absl::flat_hash_set<ArenaIndexEntry> + EntryArena.

@@ -96,11 +96,8 @@ message Error {
     ORCHESTRATOR_RESPONSE_DESERIALIZATION_ERROR = 15
         [(backend_rpc_code) = INTERNAL];
 
-    // General error from the KMS client.
-    KMS_CLIENT_ERROR = 18 [(backend_rpc_code) = INVALID_ARGUMENT];
-
-    // General error from the cached KMS client.
-    CACHED_KMS_CLIENT_ERROR = 19 [(backend_rpc_code) = INTERNAL];
+    reserved 18, 19;
+    reserved KMS_CLIENT_ERROR, CACHED_KMS_CLIENT_ERROR;
 
     // The resource is currently being deleted.
     DELETION_IN_PROGRESS = 20 [(backend_rpc_code) = INTERNAL];

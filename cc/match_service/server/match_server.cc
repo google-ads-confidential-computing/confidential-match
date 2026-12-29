@@ -43,11 +43,8 @@
 #include "cc/cpio/client_providers/cloud_initializer/src/aws/aws_initializer.h"
 #include "cc/match_service/auth_token_client/auth_token_client.h"
 #include "cc/match_service/auth_token_client/cached_auth_token_client.h"
-#include "cc/match_service/crypto_client/aead_crypto_client.h"
 #include "cc/match_service/crypto_client/cpio_aead_crypto_client.h"
 #include "cc/match_service/crypto_client/hybrid_crypto_client.h"
-#include "cc/match_service/kms_client/cached_kms_client.h"
-#include "cc/match_service/kms_client/kms_client.h"
 #include "cc/match_service/lookup_service_client/lookup_service_client.h"
 #include "cc/match_service/lookup_service_shard_client/lookup_service_shard_client.h"
 #include "cc/match_service/metrics/metrics_util.h"
@@ -538,11 +535,6 @@ absl::Status MatchServer::SetConfigFromParameters() noexcept {
 
   FetchBoolParameter(
       *config_fetcher_,
-      ConfigurationKeys::CONFIGURATION_KEYS_ENABLE_CPIO_AEAD_CRYPTO_CLIENT,
-      "EnableCpioAeadCryptoClient", config_.enable_cpio_aead_crypto_client);
-
-  FetchBoolParameter(
-      *config_fetcher_,
       ConfigurationKeys::CONFIGURATION_KEYS_ENABLE_HASHED_PII_VALIDATION,
       "EnableHashedPiiValidation", config_.enable_hashed_pii_validation);
 
@@ -624,32 +616,20 @@ absl::Status MatchServer::CreateComponents() noexcept {
   aws_kms_client_options.region = kAwsDefaultRegion;
   cpio_aws_kms_client_ =
       AwsKmsClientFactory::Create(std::move(aws_kms_client_options));
-  if (config_.enable_cpio_aead_crypto_client) {
-    WrappedKeyHandlerOptions wrapped_key_handler_options;
-    wrapped_key_handler_options.image_signature_key_ids =
-        config_.aws_kms_default_signatures;
-    wrapped_key_handler_options.aws_target_audience_for_web_identity =
-        config_.aws_kms_default_audience;
-    aws_wrapped_key_handler_ = std::make_unique<AwsWrappedKeyHandlerWithCache>(
-        cpu_async_executor_, *cpio_aws_kms_client_, wrapped_key_handler_options,
-        *dual_writing_metric_client_);
-    gcp_wrapped_key_handler_ = std::make_unique<GcpWrappedKeyHandlerWithCache>(
-        cpu_async_executor_, *cpio_gcp_kms_client_, wrapped_key_handler_options,
-        *dual_writing_metric_client_);
-    aead_crypto_client_ = std::make_unique<CpioAeadCryptoClient>(
-        match_service_async_executor_.get(), aws_wrapped_key_handler_.get(),
-        gcp_wrapped_key_handler_.get());
-  } else {
-    gcp_kms_client_ = std::make_unique<KmsClient>(cpio_gcp_kms_client_);
-    cached_gcp_kms_client_ = std::make_unique<CachedKmsClient>(
-        cpu_async_executor_, gcp_kms_client_.get());
-    aws_kms_client_ = std::make_unique<KmsClient>(cpio_aws_kms_client_);
-    cached_aws_kms_client_ = std::make_unique<CachedKmsClient>(
-        cpu_async_executor_, aws_kms_client_.get());
-    aead_crypto_client_ = std::make_unique<AeadCryptoClient>(
-        cached_aws_kms_client_.get(), cached_gcp_kms_client_.get(),
-        config_.aws_kms_default_signatures, config_.aws_kms_default_audience);
-  }
+  WrappedKeyHandlerOptions wrapped_key_handler_options;
+  wrapped_key_handler_options.image_signature_key_ids =
+      config_.aws_kms_default_signatures;
+  wrapped_key_handler_options.aws_target_audience_for_web_identity =
+      config_.aws_kms_default_audience;
+  aws_wrapped_key_handler_ = std::make_unique<AwsWrappedKeyHandlerWithCache>(
+      cpu_async_executor_, *cpio_aws_kms_client_, wrapped_key_handler_options,
+      *dual_writing_metric_client_);
+  gcp_wrapped_key_handler_ = std::make_unique<GcpWrappedKeyHandlerWithCache>(
+      cpu_async_executor_, *cpio_gcp_kms_client_, wrapped_key_handler_options,
+      *dual_writing_metric_client_);
+  aead_crypto_client_ = std::make_unique<CpioAeadCryptoClient>(
+      match_service_async_executor_.get(), aws_wrapped_key_handler_.get(),
+      gcp_wrapped_key_handler_.get());
   lookup_service_shard_client_ = std::make_unique<LookupServiceShardClient>(
       cached_auth_token_client_.get(), http2_client_.get(),
       config_.lookup_service_auth_audience,
@@ -755,21 +735,14 @@ absl::Status MatchServer::Init() noexcept {
       InitScpService(*private_key_client_, kPrivateKeyClientServiceName));
   RETURN_IF_ERROR(
       InitScpService(*key_fetcher_, kOndemandKeyFetcherServiceName));
-  if (config_.enable_cpio_aead_crypto_client) {
-    RETURN_IF_ERROR(
-        InitScpService(*cpio_gcp_kms_client_, kGcpKmsClientServiceName));
-    RETURN_IF_ERROR(
-        InitScpService(*cpio_aws_kms_client_, kAwsKmsClientServiceName));
-    RETURN_IF_ERROR(InitScpService(*gcp_wrapped_key_handler_,
-                                   kGcpWrappedKeyHandlerServiceName));
-    RETURN_IF_ERROR(InitScpService(*aws_wrapped_key_handler_,
-                                   kAwsWrappedKeyHandlerServiceName));
-  } else {
-    RETURN_IF_ERROR(gcp_kms_client_->Init());
-    RETURN_IF_ERROR(cached_gcp_kms_client_->Init());
-    RETURN_IF_ERROR(aws_kms_client_->Init());
-    RETURN_IF_ERROR(cached_aws_kms_client_->Init());
-  }
+  RETURN_IF_ERROR(
+      InitScpService(*cpio_gcp_kms_client_, kGcpKmsClientServiceName));
+  RETURN_IF_ERROR(
+      InitScpService(*cpio_aws_kms_client_, kAwsKmsClientServiceName));
+  RETURN_IF_ERROR(InitScpService(*gcp_wrapped_key_handler_,
+                                 kGcpWrappedKeyHandlerServiceName));
+  RETURN_IF_ERROR(InitScpService(*aws_wrapped_key_handler_,
+                                 kAwsWrappedKeyHandlerServiceName));
   RETURN_IF_ERROR(aead_crypto_client_->Init());
   RETURN_IF_ERROR(hybrid_crypto_client_->Init());
   RETURN_IF_ERROR(auth_token_client_->Init());
@@ -803,21 +776,14 @@ absl::Status MatchServer::Run() noexcept {
         RunScpService(*private_key_client_, kPrivateKeyClientServiceName));
     RETURN_IF_ERROR(
         RunScpService(*key_fetcher_, kOndemandKeyFetcherServiceName));
-    if (config_.enable_cpio_aead_crypto_client) {
-      RETURN_IF_ERROR(
-          RunScpService(*cpio_gcp_kms_client_, kGcpKmsClientServiceName));
-      RETURN_IF_ERROR(
-          RunScpService(*cpio_aws_kms_client_, kAwsKmsClientServiceName));
-      RETURN_IF_ERROR(RunScpService(*gcp_wrapped_key_handler_,
-                                    kGcpWrappedKeyHandlerServiceName));
-      RETURN_IF_ERROR(RunScpService(*aws_wrapped_key_handler_,
-                                    kAwsWrappedKeyHandlerServiceName));
-    } else {
-      RETURN_IF_ERROR(gcp_kms_client_->Run());
-      RETURN_IF_ERROR(cached_gcp_kms_client_->Run());
-      RETURN_IF_ERROR(aws_kms_client_->Run());
-      RETURN_IF_ERROR(cached_aws_kms_client_->Run());
-    }
+    RETURN_IF_ERROR(
+        RunScpService(*cpio_gcp_kms_client_, kGcpKmsClientServiceName));
+    RETURN_IF_ERROR(
+        RunScpService(*cpio_aws_kms_client_, kAwsKmsClientServiceName));
+    RETURN_IF_ERROR(RunScpService(*gcp_wrapped_key_handler_,
+                                  kGcpWrappedKeyHandlerServiceName));
+    RETURN_IF_ERROR(RunScpService(*aws_wrapped_key_handler_,
+                                  kAwsWrappedKeyHandlerServiceName));
     RETURN_IF_ERROR(aead_crypto_client_->Run());
     RETURN_IF_ERROR(hybrid_crypto_client_->Run());
     RETURN_IF_ERROR(auth_token_client_->Run());
@@ -870,21 +836,14 @@ absl::Status MatchServer::Stop() noexcept {
   RETURN_IF_ERROR(auth_token_client_->Stop());
   RETURN_IF_ERROR(aead_crypto_client_->Stop());
   RETURN_IF_ERROR(hybrid_crypto_client_->Stop());
-  if (config_.enable_cpio_aead_crypto_client) {
-    RETURN_IF_ERROR(StopScpService(*aws_wrapped_key_handler_,
-                                   kAwsWrappedKeyHandlerServiceName));
-    RETURN_IF_ERROR(StopScpService(*gcp_wrapped_key_handler_,
-                                   kGcpWrappedKeyHandlerServiceName));
-    RETURN_IF_ERROR(
-        StopScpService(*cpio_aws_kms_client_, kAwsKmsClientServiceName));
-    RETURN_IF_ERROR(
-        StopScpService(*cpio_gcp_kms_client_, kGcpKmsClientServiceName));
-  } else {
-    RETURN_IF_ERROR(cached_aws_kms_client_->Stop());
-    RETURN_IF_ERROR(aws_kms_client_->Stop());
-    RETURN_IF_ERROR(cached_gcp_kms_client_->Stop());
-    RETURN_IF_ERROR(gcp_kms_client_->Stop());
-  }
+  RETURN_IF_ERROR(StopScpService(*aws_wrapped_key_handler_,
+                                 kAwsWrappedKeyHandlerServiceName));
+  RETURN_IF_ERROR(StopScpService(*gcp_wrapped_key_handler_,
+                                 kGcpWrappedKeyHandlerServiceName));
+  RETURN_IF_ERROR(
+      StopScpService(*cpio_aws_kms_client_, kAwsKmsClientServiceName));
+  RETURN_IF_ERROR(
+      StopScpService(*cpio_gcp_kms_client_, kGcpKmsClientServiceName));
   RETURN_IF_ERROR(
       StopScpService(*key_fetcher_, kOndemandKeyFetcherServiceName));
   RETURN_IF_ERROR(

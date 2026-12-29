@@ -103,10 +103,8 @@ inline constexpr char kDataRefreshIntervalMins[] = "data_refresh_interval_mins";
 // for storage. Pre-reserves expected entries across shards when sharded arena
 // storage is enabled, or sets the initial size of the OneTBB hash map.
 inline constexpr char kStorageHashBucketCount[] = "storage_hash_bucket_count";
-// Configuration key for whether to enable packed storage in the data table.
-inline constexpr char kEnablePackedStorage[] = "enable_packed_storage";
 // Configuration key for whether to enable sharded arena storage in the data
-// table (supersedes enable_packed_storage when enabled).
+// table.
 inline constexpr char kEnableShardedArenaStorage[] =
     "enable_sharded_arena_storage";
 // The maximum number of files to stream concurrently when loading match data.

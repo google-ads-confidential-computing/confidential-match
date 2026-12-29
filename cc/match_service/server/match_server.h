@@ -31,7 +31,6 @@
 #include "cc/cpio/client_providers/cloud_initializer/src/aws/aws_initializer.h"
 #include "cc/match_service/auth_token_client/auth_token_client_interface.h"
 #include "cc/match_service/crypto_client/crypto_client_interface.h"
-#include "cc/match_service/kms_client/kms_client_interface.h"
 #include "cc/match_service/lookup_service_client/lookup_service_client_interface.h"
 #include "cc/match_service/lookup_service_shard_client/lookup_service_shard_client_interface.h"
 #include "cc/match_service/orchestrator_client/orchestrator_client_interface.h"
@@ -103,8 +102,6 @@ struct ConfigOptions {
   bool enable_encrypted_country_zip_code = false;
   // A boolean to enable gRPC OpenTelemetry metrics.
   bool enable_grpc_otel_metrics = false;
-  // A boolean to enable CpioAeadCryptoClient instead of AeadCryptoClient.
-  bool enable_cpio_aead_crypto_client = false;
   // A boolean to fail match keys whose PII is not a valid hash, both in hashed
   // requests and in encrypted hashed requests (after decryption). When false,
   // invalid values are only counted (shadow mode).
@@ -182,14 +179,6 @@ class MatchServer {
       aws_wrapped_key_handler_;
   std::unique_ptr<scp::cpio::WrappedKeyHandlerWithCacheInterface>
       gcp_wrapped_key_handler_;
-  // Client used to make requests to GCP KMS
-  std::unique_ptr<KmsClientInterface> gcp_kms_client_;
-  // Client with caching used to make requests to GCP KMS
-  std::unique_ptr<KmsClientInterface> cached_gcp_kms_client_;
-  // Client used to make requests to AWS KMS
-  std::unique_ptr<KmsClientInterface> aws_kms_client_;
-  // Client with caching used to make requests to AWS KMS
-  std::unique_ptr<KmsClientInterface> cached_aws_kms_client_;
   // Client used for wrapped key decryption/encryption
   std::unique_ptr<CryptoClientInterface> aead_crypto_client_;
   // Client for retrieving authentication tokens.

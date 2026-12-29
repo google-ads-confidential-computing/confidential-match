@@ -35,57 +35,20 @@
 #include "cc/core/data_table/src/error_codes.h"
 #include "cc/core/data_table/src/internal/entry_arena.h"
 #include "cc/public/core/interface/execution_result.h"
-#include "google/protobuf/util/message_differencer.h"
 #include "protos/core/data_value.pb.h"
-#include "protos/core/data_value_internal.pb.h"
+#include "protos/core/packed_data_value_group.pb.h"
 
 namespace google::confidential_match {
 namespace {
 
 using ::google::confidential_match::CompactAssociatedData;
 using ::google::confidential_match::DataValue;
-using ::google::confidential_match::DataValueInternal;
 using ::google::confidential_match::KeyValue;
 using ::google::confidential_match::PackedDataValueGroup;
 using ::google::confidential_match::PiiType;
-using ::google::protobuf::util::MessageDifferencer;
 using ::google::scp::core::ExecutionResult;
 using ::google::scp::core::FailureExecutionResult;
 using ::google::scp::core::SuccessExecutionResult;
-
-// Used to resize the vector when its capacity exceeds the number of held
-// elements by the scaling factor.
-constexpr int32_t kVectorDownscalingFactor = 2;
-
-// Searches a vector of internal data values for a matching data value, and
-// updates the matched entry with the provided version ID if a match is
-// found.
-// Returns true if a matched record was found, false otherwise.
-bool UpdateVersionIdForMatchedRecord(
-    std::vector<std::string>& internal_data_values,
-    const DataValue& data_value_to_match, uint32_t new_version_id) {
-  for (size_t i = 0; i < internal_data_values.size(); ++i) {
-    DataValueInternal data_value_internal;
-    data_value_internal.ParseFromString(internal_data_values[i]);
-
-    if (!MessageDifferencer::Equals(data_value_internal.data_value(),
-                                    data_value_to_match)) {
-      continue;
-    }
-
-    // Found a matched record (there is at most one such record). Update
-    // only if needed
-    if (data_value_internal.version_id() == new_version_id) {
-      return true;
-    } else {
-      data_value_internal.set_version_id(new_version_id);
-      internal_data_values[i] = data_value_internal.SerializeAsString();
-      return true;
-    }
-  }
-
-  return false;
-}
 
 constexpr absl::string_view kPiiTypeKey = "pii_type";
 constexpr absl::string_view kEncryptedGaiaIdKey = "encrypted_gaia_id";
@@ -108,7 +71,7 @@ CompactAssociatedData ToCompactAssociatedData(const DataValue& data_value) {
         compact.set_pii_type(PII_TYPE_UNSPECIFIED);
       }
     } else if (kv.key() == kEncryptedGaiaIdKey) {
-      compact.add_encrypted_gaia_id(kv.bytes_value());
+      compact.add_encrypted_gaia_ids(kv.bytes_value());
     }
   }
   return compact;
@@ -139,7 +102,7 @@ DataValue FromCompactAssociatedData(const CompactAssociatedData& compact) {
     default:
       break;
   }
-  for (const std::string& gaia_id : compact.encrypted_gaia_id()) {
+  for (const std::string& gaia_id : compact.encrypted_gaia_ids()) {
     KeyValue* kv = data_value.add_associated_data();
     kv->set_key(std::string(kEncryptedGaiaIdKey));
     kv->set_bytes_value(gaia_id);
@@ -174,40 +137,6 @@ void ParseGroupFromBuffer(const PackedValueBuffer& buffer,
   }
 }
 
-// Packs a group and its per-record version IDs into a PackedValueBuffer.
-// When all records share the same version ID, record_version_ids is left empty
-// (0 wire bytes) and the version is stored in PackedValueBuffer::version_id.
-PackedValueBuffer PackWithRecordVersions(PackedDataValueGroup& group,
-                                         absl::Span<const uint32_t> versions) {
-  if (versions.empty()) {
-    group.clear_record_version_ids();
-    return SerializeGroupToBuffer(group, 0);
-  }
-
-  const uint32_t first_version = versions[0];
-  bool all_same_version = true;
-  for (uint32_t v : versions) {
-    CHECK_LT(v, kMixedVersionId)
-        << "Dataset version ID must be < " << static_cast<int>(kMixedVersionId)
-        << " to fit in 8-bit ArenaIndexEntry::version_id.";
-    if (v != first_version) {
-      all_same_version = false;
-    }
-  }
-
-  if (all_same_version) {
-    group.clear_record_version_ids();
-    return SerializeGroupToBuffer(group, first_version);
-  }
-
-  group.clear_record_version_ids();
-  group.mutable_record_version_ids()->Reserve(versions.size());
-  for (uint32_t v : versions) {
-    group.add_record_version_ids(v);
-  }
-  return SerializeGroupToBuffer(group, kMixedVersionId);
-}
-
 // Parses a PackedDataValueGroup from an arena slice.
 void ParseGroupFromSlice(absl::string_view slice, PackedDataValueGroup& group) {
   if (slice.empty()) {
@@ -217,64 +146,6 @@ void ParseGroupFromSlice(absl::string_view slice, PackedDataValueGroup& group) {
   if (!group.ParseFromArray(slice.data(), static_cast<int>(slice.size()))) {
     group.Clear();
   }
-}
-
-// Extracts per-record version IDs for a parsed PackedDataValueGroup.
-std::vector<uint32_t> ExtractRecordVersions(const PackedDataValueGroup& group,
-                                            uint32_t ref_version_id) {
-  std::vector<uint32_t> versions;
-  versions.reserve(group.records_size());
-  for (int i = 0; i < group.records_size(); ++i) {
-    const uint32_t record_version = (i < group.record_version_ids_size())
-                                        ? group.record_version_ids(i)
-                                        : ref_version_id;
-    versions.push_back(record_version);
-  }
-  return versions;
-}
-
-// Serializes a group and its per-record version IDs into a byte string and
-// returns the 8-bit version tag to store in ArenaIndexEntry::version_id.
-// When all records share the same version ID (< kMixedVersionId),
-// record_version_ids is left empty (0 wire bytes).
-uint8_t SerializeGroupWithRecordVersions(PackedDataValueGroup& group,
-                                         absl::Span<const uint32_t> versions,
-                                         std::string& out_serialized) {
-  uint8_t ref_version_id = 0;
-  if (versions.empty()) {
-    group.clear_record_version_ids();
-  } else {
-    const uint32_t first_version = versions[0];
-    bool all_same_version = true;
-    for (uint32_t v : versions) {
-      CHECK_LT(v, kMixedVersionId)
-          << "Dataset version ID must be < "
-          << static_cast<int>(kMixedVersionId)
-          << " to fit in 8-bit ArenaIndexEntry::version_id.";
-      if (v != first_version) {
-        all_same_version = false;
-      }
-    }
-    if (all_same_version) {
-      group.clear_record_version_ids();
-      ref_version_id = static_cast<uint8_t>(first_version);
-    } else {
-      group.clear_record_version_ids();
-      group.mutable_record_version_ids()->Reserve(versions.size());
-      for (uint32_t v : versions) {
-        group.add_record_version_ids(v);
-      }
-      ref_version_id = kMixedVersionId;
-    }
-  }
-
-  const size_t byte_size = group.ByteSizeLong();
-  out_serialized.resize(byte_size);
-  if (byte_size > 0) {
-    group.SerializeWithCachedSizesToArray(
-        reinterpret_cast<uint8_t*>(out_serialized.data()));
-  }
-  return ref_version_id;
 }
 
 extern "C" int mallctl(const char* name, void* oldp, size_t* oldlenp,
@@ -340,12 +211,7 @@ MarkedDataTableStorage::MarkedDataTableStorage(
       concurrent_map_(storage_mode == DataTableStorageMode::kPackedTbb &&
                               expected_entry_count > 0
                           ? MarkedDataTableImpl(expected_entry_count)
-                          : MarkedDataTableImpl()),
-      legacy_concurrent_map_(
-          storage_mode == DataTableStorageMode::kLegacyVector &&
-                  expected_entry_count > 0
-              ? LegacyMarkedDataTableImpl(expected_entry_count)
-              : LegacyMarkedDataTableImpl()) {
+                          : MarkedDataTableImpl()) {
   if (storage_mode == DataTableStorageMode::kShardedArena) {
     DisableJemallocMuzzyRetention();
     if (expected_entry_count > 0) {
@@ -393,157 +259,13 @@ size_t MarkedDataTableStorage::GetShardIndex(absl::string_view key) noexcept {
   return absl::HashOf(kShardHashSeed, key) & (kNumMarkedDataTableShards - 1);
 }
 
-ExecutionResult MarkedDataTableStorage::Insert(
-    absl::string_view key,
-    const DataValueInternal& data_value_internal) noexcept {
-  if (key.size() != kMarkedDataTableKeyLength) {
-    return FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE);
-  }
-
-  if (storage_mode_ != DataTableStorageMode::kShardedArena) {
-    std::array<char, kMarkedDataTableKeyLength> key_array;
-    std::copy(key.begin(), key.end(), key_array.data());
-
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      LegacyMarkedDataTableImpl::accessor write_accessor;
-      bool is_new = legacy_concurrent_map_.insert(write_accessor, key_array);
-      if (is_new) {
-        write_accessor->second.push_back(
-            data_value_internal.SerializeAsString());
-        write_accessor.release();
-        return SuccessExecutionResult();
-      }
-      bool found_existing_data_value = UpdateVersionIdForMatchedRecord(
-          write_accessor->second, data_value_internal.data_value(),
-          data_value_internal.version_id());
-      if (found_existing_data_value) {
-        write_accessor.release();
-        return SuccessExecutionResult();
-      }
-      write_accessor->second.push_back(data_value_internal.SerializeAsString());
-      write_accessor.release();
-      return SuccessExecutionResult();
-    }
-
-    CompactAssociatedData compact_record =
-        ToCompactAssociatedData(data_value_internal.data_value());
-    MarkedDataTableImpl::accessor write_accessor;
-    bool is_new = concurrent_map_.insert(write_accessor, key_array);
-    if (is_new) {
-      PackedDataValueGroup group;
-      *group.add_records() = std::move(compact_record);
-      const uint32_t version = data_value_internal.version_id();
-      write_accessor->second = PackWithRecordVersions(group, {&version, 1});
-      write_accessor.release();
-      return SuccessExecutionResult();
-    }
-
-    PackedDataValueGroup group;
-    ParseGroupFromBuffer(write_accessor->second, group);
-    std::vector<uint32_t> versions =
-        ExtractRecordVersions(group, write_accessor->second.version_id);
-
-    for (int i = 0; i < group.records_size(); ++i) {
-      if (MessageDifferencer::Equals(group.records(i), compact_record)) {
-        if (versions[i] != data_value_internal.version_id()) {
-          versions[i] = data_value_internal.version_id();
-          write_accessor->second = PackWithRecordVersions(group, versions);
-        }
-        write_accessor.release();
-        return SuccessExecutionResult();
-      }
-    }
-
-    *group.add_records() = std::move(compact_record);
-    versions.push_back(data_value_internal.version_id());
-    write_accessor->second = PackWithRecordVersions(group, versions);
-    write_accessor.release();
-    return SuccessExecutionResult();
-  }
-
-  CompactAssociatedData compact_record =
-      ToCompactAssociatedData(data_value_internal.data_value());
-
-  Shard& shard = shards_[GetShardIndex(key)];
-
-  absl::MutexLock lock(&shard.mutex);
-  auto it = shard.index.find(key);
-  if (it == shard.index.end()) {
-    PackedDataValueGroup group;
-    *group.add_records() = std::move(compact_record);
-    std::string serialized;
-    const uint32_t version = data_value_internal.version_id();
-    const uint8_t ref_version_id =
-        SerializeGroupWithRecordVersions(group, {&version, 1}, serialized);
-    return UpsertShardEntry(shard, it, key, serialized, ref_version_id);
-  }
-
-  PackedDataValueGroup group;
-  ParseGroupFromSlice(
-      shard.arena.GetPayloadSlice(it->encoded_offset,
-                                  static_cast<uint16_t>(it->payload_size)),
-      group);
-  std::vector<uint32_t> versions =
-      ExtractRecordVersions(group, static_cast<uint8_t>(it->version_id));
-
-  // If a matching data value is present in the table, update its version ID.
-  for (int i = 0; i < group.records_size(); ++i) {
-    if (MessageDifferencer::Equals(group.records(i), compact_record)) {
-      if (versions[i] != data_value_internal.version_id()) {
-        versions[i] = data_value_internal.version_id();
-        std::string serialized;
-        const uint8_t ref_version_id =
-            SerializeGroupWithRecordVersions(group, versions, serialized);
-        return UpsertShardEntry(shard, it, key, serialized, ref_version_id);
-      }
-      return SuccessExecutionResult();
-    }
-  }
-
-  // Data entry wasn't found, append it.
-  *group.add_records() = std::move(compact_record);
-  versions.push_back(data_value_internal.version_id());
-  std::string serialized;
-  const uint8_t ref_version_id =
-      SerializeGroupWithRecordVersions(group, versions, serialized);
-  return UpsertShardEntry(shard, it, key, serialized, ref_version_id);
-}
-
-ExecutionResult MarkedDataTableStorage::Replace(
-    absl::string_view key, absl::Span<const DataValue> data_values,
+ExecutionResult MarkedDataTableStorage::ReplacePackedGroup(
+    absl::string_view key, const PackedDataValueGroup& group,
     uint32_t version_id) noexcept {
-  if (key.size() != kMarkedDataTableKeyLength) {
-    return FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE);
-  }
-  CHECK_LT(version_id, kMixedVersionId)
-      << "Dataset version ID must be < " << static_cast<int>(kMixedVersionId)
-      << " to fit in 8-bit ArenaIndexEntry::version_id.";
-
   if (storage_mode_ != DataTableStorageMode::kShardedArena) {
     std::array<char, kMarkedDataTableKeyLength> key_array;
     std::copy(key.begin(), key.end(), key_array.data());
 
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      std::vector<std::string> new_data_values;
-      new_data_values.reserve(data_values.size());
-      for (const DataValue& data_value : data_values) {
-        DataValueInternal data_value_internal;
-        *data_value_internal.mutable_data_value() = data_value;
-        data_value_internal.set_version_id(version_id);
-        new_data_values.push_back(data_value_internal.SerializeAsString());
-      }
-      LegacyMarkedDataTableImpl::accessor write_accessor;
-      legacy_concurrent_map_.insert(write_accessor, key_array);
-      write_accessor->second = std::move(new_data_values);
-      write_accessor.release();
-      return SuccessExecutionResult();
-    }
-
-    PackedDataValueGroup group;
-    group.mutable_records()->Reserve(data_values.size());
-    for (const DataValue& data_value : data_values) {
-      *group.add_records() = ToCompactAssociatedData(data_value);
-    }
     PackedValueBuffer new_buffer = SerializeGroupToBuffer(group, version_id);
 
     MarkedDataTableImpl::accessor write_accessor;
@@ -551,12 +273,6 @@ ExecutionResult MarkedDataTableStorage::Replace(
     write_accessor->second = std::move(new_buffer);
     write_accessor.release();
     return SuccessExecutionResult();
-  }
-
-  PackedDataValueGroup group;
-  group.mutable_records()->Reserve(data_values.size());
-  for (const DataValue& data_value : data_values) {
-    *group.add_records() = ToCompactAssociatedData(data_value);
   }
 
   const size_t byte_size = group.ByteSizeLong();
@@ -576,67 +292,38 @@ ExecutionResult MarkedDataTableStorage::Replace(
 }
 
 ExecutionResult MarkedDataTableStorage::Replace(
-    absl::string_view key,
-    absl::Span<const DataValueInternal> data_values) noexcept {
+    absl::string_view key, absl::Span<const DataValue> data_values,
+    uint32_t version_id) noexcept {
   if (key.size() != kMarkedDataTableKeyLength) {
     return FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE);
   }
-
-  if (storage_mode_ != DataTableStorageMode::kShardedArena) {
-    std::array<char, kMarkedDataTableKeyLength> key_array;
-    std::copy(key.begin(), key.end(), key_array.data());
-
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      std::vector<std::string> new_data_values;
-      new_data_values.reserve(data_values.size());
-      for (const auto& data_value_internal : data_values) {
-        new_data_values.push_back(data_value_internal.SerializeAsString());
-      }
-      LegacyMarkedDataTableImpl::accessor write_accessor;
-      legacy_concurrent_map_.insert(write_accessor, key_array);
-      write_accessor->second = std::move(new_data_values);
-      write_accessor.release();
-      return SuccessExecutionResult();
-    }
-
-    PackedDataValueGroup group;
-    group.mutable_records()->Reserve(data_values.size());
-    std::vector<uint32_t> versions;
-    versions.reserve(data_values.size());
-    for (const auto& data_value_internal : data_values) {
-      *group.add_records() =
-          ToCompactAssociatedData(data_value_internal.data_value());
-      versions.push_back(data_value_internal.version_id());
-    }
-    PackedValueBuffer new_buffer = PackWithRecordVersions(group, versions);
-
-    MarkedDataTableImpl::accessor write_accessor;
-    concurrent_map_.insert(write_accessor, key_array);
-    write_accessor->second = std::move(new_buffer);
-    write_accessor.release();
-    return SuccessExecutionResult();
-  }
+  CHECK_LE(version_id, std::numeric_limits<uint8_t>::max())
+      << "Dataset version ID must fit in 8-bit ArenaIndexEntry::version_id.";
 
   PackedDataValueGroup group;
   group.mutable_records()->Reserve(data_values.size());
-  std::vector<uint32_t> versions;
-  versions.reserve(data_values.size());
-  for (const auto& data_value_internal : data_values) {
-    *group.add_records() =
-        ToCompactAssociatedData(data_value_internal.data_value());
-    versions.push_back(data_value_internal.version_id());
+  for (const DataValue& data_value : data_values) {
+    *group.add_records() = ToCompactAssociatedData(data_value);
   }
-  std::string serialized;
-  const uint8_t ref_version_id =
-      SerializeGroupWithRecordVersions(group, versions, serialized);
-  if (serialized.size() > std::numeric_limits<uint16_t>::max()) {
-    return FailureExecutionResult(DATA_TABLE_VALUE_SIZE_EXCEEDED);
-  }
+  return ReplacePackedGroup(key, group, version_id);
+}
 
-  Shard& shard = shards_[GetShardIndex(key)];
-  absl::MutexLock lock(&shard.mutex);
-  return UpsertShardEntry(shard, shard.index.find(key), key, serialized,
-                          ref_version_id);
+ExecutionResult MarkedDataTableStorage::Replace(
+    absl::string_view key,
+    absl::Span<const CompactAssociatedData> compact_records,
+    uint32_t version_id) noexcept {
+  if (key.size() != kMarkedDataTableKeyLength) {
+    return FailureExecutionResult(DATA_TABLE_INVALID_KEY_SIZE);
+  }
+  CHECK_LE(version_id, std::numeric_limits<uint8_t>::max())
+      << "Dataset version ID must fit in 8-bit ArenaIndexEntry::version_id.";
+
+  PackedDataValueGroup group;
+  group.mutable_records()->Reserve(compact_records.size());
+  for (const CompactAssociatedData& compact_record : compact_records) {
+    *group.add_records() = compact_record;
+  }
+  return ReplacePackedGroup(key, group, version_id);
 }
 
 ExecutionResult MarkedDataTableStorage::Find(
@@ -648,22 +335,6 @@ ExecutionResult MarkedDataTableStorage::Find(
   if (storage_mode_ != DataTableStorageMode::kShardedArena) {
     std::array<char, kMarkedDataTableKeyLength> key_array;
     std::copy(key.begin(), key.end(), key_array.data());
-
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      LegacyMarkedDataTableImpl::const_accessor read_accessor;
-      if (!legacy_concurrent_map_.find(read_accessor, key_array)) {
-        read_accessor.release();
-        return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-      }
-      out.reserve(read_accessor->second.size());
-      for (const std::string& data_value_str : read_accessor->second) {
-        DataValueInternal data_value_internal;
-        data_value_internal.ParseFromString(data_value_str);
-        out.push_back(data_value_internal.data_value());
-      }
-      read_accessor.release();
-      return SuccessExecutionResult();
-    }
 
     MarkedDataTableImpl::const_accessor read_accessor;
     if (!concurrent_map_.find(read_accessor, key_array)) {
@@ -704,122 +375,17 @@ ExecutionResult MarkedDataTableStorage::Find(
   return SuccessExecutionResult();
 }
 
-ExecutionResult MarkedDataTableStorage::Find(
-    absl::string_view key, std::vector<DataValueInternal>& out) const noexcept {
-  if (key.size() != kMarkedDataTableKeyLength) {
-    return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-  }
-
-  if (storage_mode_ != DataTableStorageMode::kShardedArena) {
-    std::array<char, kMarkedDataTableKeyLength> key_array;
-    std::copy(key.begin(), key.end(), key_array.data());
-
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      LegacyMarkedDataTableImpl::const_accessor read_accessor;
-      if (!legacy_concurrent_map_.find(read_accessor, key_array)) {
-        read_accessor.release();
-        return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-      }
-      out.reserve(read_accessor->second.size());
-      for (const std::string& data_value_str : read_accessor->second) {
-        DataValueInternal data_value_internal;
-        data_value_internal.ParseFromString(data_value_str);
-        out.push_back(std::move(data_value_internal));
-      }
-      read_accessor.release();
-      return SuccessExecutionResult();
-    }
-
-    MarkedDataTableImpl::const_accessor read_accessor;
-    if (!concurrent_map_.find(read_accessor, key_array)) {
-      read_accessor.release();
-      return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-    }
-
-    PackedDataValueGroup group;
-    ParseGroupFromBuffer(read_accessor->second, group);
-    const uint32_t buffer_version_id = read_accessor->second.version_id;
-    read_accessor.release();
-
-    out.reserve(out.size() + group.records_size());
-    for (int i = 0; i < group.records_size(); ++i) {
-      DataValueInternal data_value_internal;
-      *data_value_internal.mutable_data_value() =
-          FromCompactAssociatedData(group.records(i));
-      const uint32_t record_version = (i < group.record_version_ids_size())
-                                          ? group.record_version_ids(i)
-                                          : buffer_version_id;
-      data_value_internal.set_version_id(record_version);
-      out.push_back(std::move(data_value_internal));
-    }
-    return SuccessExecutionResult();
-  }
-
-  const Shard& shard = shards_[GetShardIndex(key)];
-
-  PackedDataValueGroup group;
-  uint8_t ref_version_id = 0;
-  {
-    absl::ReaderMutexLock lock(&shard.mutex);
-    auto it = shard.index.find(key);
-    if (it == shard.index.end()) {
-      return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-    }
-    ref_version_id = static_cast<uint8_t>(it->version_id);
-    absl::string_view slice = shard.arena.GetPayloadSlice(
-        it->encoded_offset, static_cast<uint16_t>(it->payload_size));
-    ParseGroupFromSlice(slice, group);
-  }
-
-  out.reserve(out.size() + group.records_size());
-  for (int i = 0; i < group.records_size(); ++i) {
-    DataValueInternal data_value_internal;
-    *data_value_internal.mutable_data_value() =
-        FromCompactAssociatedData(group.records(i));
-    const uint32_t record_version = (i < group.record_version_ids_size())
-                                        ? group.record_version_ids(i)
-                                        : static_cast<uint32_t>(ref_version_id);
-    data_value_internal.set_version_id(record_version);
-    out.push_back(std::move(data_value_internal));
-  }
-
-  return SuccessExecutionResult();
-}
-
 ExecutionResult MarkedDataTableStorage::EraseUnmatchedVersions(
     absl::string_view key, uint32_t version_id_to_keep) noexcept {
   if (key.size() != kMarkedDataTableKeyLength) {
     return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
   }
+  CHECK_LE(version_id_to_keep, std::numeric_limits<uint8_t>::max())
+      << "Dataset version ID must fit in 8-bit ArenaIndexEntry::version_id.";
 
   if (storage_mode_ != DataTableStorageMode::kShardedArena) {
     std::array<char, kMarkedDataTableKeyLength> key_array;
     std::copy(key.begin(), key.end(), key_array.data());
-
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      LegacyMarkedDataTableImpl::accessor write_accessor;
-      if (!legacy_concurrent_map_.find(write_accessor, key_array)) {
-        write_accessor.release();
-        return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-      }
-      std::vector<std::string> filtered_data_values;
-      filtered_data_values.reserve(write_accessor->second.size());
-      for (const std::string& serialized : write_accessor->second) {
-        DataValueInternal data_value_internal;
-        data_value_internal.ParseFromString(serialized);
-        if (data_value_internal.version_id() == version_id_to_keep) {
-          filtered_data_values.push_back(serialized);
-        }
-      }
-      if (!filtered_data_values.empty()) {
-        filtered_data_values.shrink_to_fit();
-        write_accessor->second = std::move(filtered_data_values);
-      } else {
-        legacy_concurrent_map_.erase(write_accessor);
-      }
-      write_accessor.release();
-      return SuccessExecutionResult();
-    }
 
     MarkedDataTableImpl::accessor write_accessor;
     if (!concurrent_map_.find(write_accessor, key_array)) {
@@ -827,32 +393,7 @@ ExecutionResult MarkedDataTableStorage::EraseUnmatchedVersions(
       return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
     }
 
-    if (write_accessor->second.version_id != kMixedVersionId) {
-      if (write_accessor->second.version_id != version_id_to_keep) {
-        concurrent_map_.erase(write_accessor);
-      }
-      write_accessor.release();
-      return SuccessExecutionResult();
-    }
-
-    PackedDataValueGroup group;
-    ParseGroupFromBuffer(write_accessor->second, group);
-    PackedDataValueGroup filtered_group;
-    std::vector<uint32_t> filtered_versions;
-    for (int i = 0; i < group.records_size(); ++i) {
-      const uint32_t record_version = (i < group.record_version_ids_size())
-                                          ? group.record_version_ids(i)
-                                          : write_accessor->second.version_id;
-      if (record_version == version_id_to_keep) {
-        *filtered_group.add_records() = std::move(*group.mutable_records(i));
-        filtered_versions.push_back(record_version);
-      }
-    }
-
-    if (filtered_group.records_size() != 0) {
-      write_accessor->second =
-          PackWithRecordVersions(filtered_group, filtered_versions);
-    } else {
+    if (write_accessor->second.version_id != version_id_to_keep) {
       concurrent_map_.erase(write_accessor);
     }
 
@@ -867,44 +408,11 @@ ExecutionResult MarkedDataTableStorage::EraseUnmatchedVersions(
   if (it == shard.index.end()) {
     return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
   }
-
-  const uint8_t current_version = static_cast<uint8_t>(it->version_id);
-  if (current_version != kMixedVersionId) {
-    if (current_version != version_id_to_keep) {
-      shard.arena.RecordDeadEntry(static_cast<uint16_t>(it->payload_size));
-      shard.index.erase(it);
-    }
-    return SuccessExecutionResult();
-  }
-
-  PackedDataValueGroup group;
-  ParseGroupFromSlice(
-      shard.arena.GetPayloadSlice(it->encoded_offset,
-                                  static_cast<uint16_t>(it->payload_size)),
-      group);
-  PackedDataValueGroup filtered_group;
-  std::vector<uint32_t> filtered_versions;
-  for (int i = 0; i < group.records_size(); ++i) {
-    const uint32_t record_version =
-        (i < group.record_version_ids_size())
-            ? group.record_version_ids(i)
-            : static_cast<uint32_t>(current_version);
-    if (record_version == version_id_to_keep) {
-      *filtered_group.add_records() = std::move(*group.mutable_records(i));
-      filtered_versions.push_back(record_version);
-    }
-  }
-
-  if (filtered_group.records_size() == 0) {
+  if (it->version_id != static_cast<uint8_t>(version_id_to_keep)) {
     shard.arena.RecordDeadEntry(static_cast<uint16_t>(it->payload_size));
     shard.index.erase(it);
-    return SuccessExecutionResult();
   }
-
-  std::string serialized;
-  const uint8_t ref_version_id = SerializeGroupWithRecordVersions(
-      filtered_group, filtered_versions, serialized);
-  return UpsertShardEntry(shard, it, key, serialized, ref_version_id);
+  return SuccessExecutionResult();
 }
 
 uint64_t MarkedDataTableStorage::RemoveUnmatchedVersionsAndCompact(
@@ -912,12 +420,12 @@ uint64_t MarkedDataTableStorage::RemoveUnmatchedVersionsAndCompact(
   if (storage_mode_ != DataTableStorageMode::kShardedArena) {
     return 0;
   }
-  CHECK_LT(version_id_to_keep, kMixedVersionId)
-      << "Dataset version ID must be < " << static_cast<int>(kMixedVersionId)
-      << " to fit in 8-bit ArenaIndexEntry::version_id.";
+  CHECK_LE(version_id_to_keep, std::numeric_limits<uint8_t>::max())
+      << "Dataset version ID must fit in 8-bit ArenaIndexEntry::version_id.";
   constexpr size_t kPurgeJemallocEveryNShards = 64;
   uint64_t num_removed = 0;
   size_t shards_with_freed_slabs = 0;
+  const uint8_t target_version = static_cast<uint8_t>(version_id_to_keep);
 
   for (size_t i = 0; i < kNumMarkedDataTableShards; ++i) {
     Shard& shard = shards_[i];
@@ -936,66 +444,13 @@ uint64_t MarkedDataTableStorage::RemoveUnmatchedVersionsAndCompact(
       } else {
         bool entries_erased = false;
         for (auto it = shard.index.begin(); it != shard.index.end();) {
-          const uint8_t current_version = static_cast<uint8_t>(it->version_id);
-          if (current_version != kMixedVersionId) {
-            if (current_version != version_id_to_keep) {
-              shard.arena.RecordDeadEntry(
-                  static_cast<uint16_t>(it->payload_size));
-              shard.index.erase(it++);
-              entries_erased = true;
-              ++num_removed;
-            } else {
-              ++it;
-            }
-            continue;
-          }
-
-          // Mixed-version entry (created by deprecated single-row Insert()).
-          PackedDataValueGroup group;
-          ParseGroupFromSlice(
-              shard.arena.GetPayloadSlice(
-                  it->encoded_offset, static_cast<uint16_t>(it->payload_size)),
-              group);
-          PackedDataValueGroup filtered_group;
-          std::vector<uint32_t> filtered_versions;
-          for (int r = 0; r < group.records_size(); ++r) {
-            const uint32_t record_version =
-                (r < group.record_version_ids_size())
-                    ? group.record_version_ids(r)
-                    : static_cast<uint32_t>(current_version);
-            if (record_version == version_id_to_keep) {
-              *filtered_group.add_records() =
-                  std::move(*group.mutable_records(r));
-              filtered_versions.push_back(record_version);
-            }
-          }
-
-          if (filtered_group.records_size() == 0) {
+          if (it->version_id != target_version) {
             shard.arena.RecordDeadEntry(
                 static_cast<uint16_t>(it->payload_size));
             shard.index.erase(it++);
             entries_erased = true;
             ++num_removed;
           } else {
-            const bool records_removed =
-                filtered_group.records_size() < group.records_size();
-            std::string serialized;
-            const uint8_t ref_version_id = SerializeGroupWithRecordVersions(
-                filtered_group, filtered_versions, serialized);
-            if (!UpsertShardEntry(shard, it,
-                                  shard.arena.GetKeySlice(it->encoded_offset),
-                                  serialized, ref_version_id)
-                     .Successful()) {
-              shard.arena.RecordDeadEntry(
-                  static_cast<uint16_t>(it->payload_size));
-              shard.index.erase(it++);
-              entries_erased = true;
-              ++num_removed;
-              continue;
-            }
-            if (records_removed) {
-              ++num_removed;
-            }
             ++it;
           }
         }
@@ -1069,174 +524,9 @@ void MarkedDataTableStorage::PurgeUnusedMemory() noexcept {
   PurgeUnusedJemallocPages();
 }
 
-ExecutionResult MarkedDataTableStorage::Erase(absl::string_view key) noexcept {
-  if (key.size() != kMarkedDataTableKeyLength) {
-    return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-  }
-
-  if (storage_mode_ != DataTableStorageMode::kShardedArena) {
-    std::array<char, kMarkedDataTableKeyLength> key_array;
-    std::copy(key.begin(), key.end(), key_array.data());
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      if (!legacy_concurrent_map_.erase(key_array)) {
-        return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-      }
-      return SuccessExecutionResult();
-    }
-    if (!concurrent_map_.erase(key_array)) {
-      return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-    }
-    return SuccessExecutionResult();
-  }
-
-  Shard& shard = shards_[GetShardIndex(key)];
-
-  absl::MutexLock lock(&shard.mutex);
-  auto it = shard.index.find(key);
-  if (it == shard.index.end()) {
-    return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-  }
-  shard.arena.RecordDeadEntry(static_cast<uint16_t>(it->payload_size));
-  shard.index.erase(it);
-  return SuccessExecutionResult();
-}
-
-ExecutionResult MarkedDataTableStorage::Erase(
-    absl::string_view key, const DataValue& data_value_to_erase) noexcept {
-  if (key.size() != kMarkedDataTableKeyLength) {
-    return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-  }
-
-  if (storage_mode_ != DataTableStorageMode::kShardedArena) {
-    std::array<char, kMarkedDataTableKeyLength> key_array;
-    std::copy(key.begin(), key.end(), key_array.data());
-
-    if (storage_mode_ == DataTableStorageMode::kLegacyVector) {
-      LegacyMarkedDataTableImpl::accessor write_accessor;
-      if (!legacy_concurrent_map_.find(write_accessor, key_array)) {
-        write_accessor.release();
-        return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-      }
-      bool found = false;
-      auto iter = write_accessor->second.begin();
-      while (iter != write_accessor->second.end()) {
-        DataValueInternal data_value;
-        data_value.ParseFromString(*iter);
-        if (MessageDifferencer::Equals(data_value.data_value(),
-                                       data_value_to_erase)) {
-          found = true;
-          write_accessor->second.erase(iter);
-          break;
-        }
-        ++iter;
-      }
-      if (!found) {
-        write_accessor.release();
-        return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-      }
-      if (write_accessor->second.empty()) {
-        legacy_concurrent_map_.erase(write_accessor);
-      } else if (write_accessor->second.size() * kVectorDownscalingFactor <
-                 write_accessor->second.capacity()) {
-        write_accessor->second.shrink_to_fit();
-      }
-      write_accessor.release();
-      return SuccessExecutionResult();
-    }
-
-    MarkedDataTableImpl::accessor write_accessor;
-    if (!concurrent_map_.find(write_accessor, key_array)) {
-      write_accessor.release();
-      return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-    }
-
-    CompactAssociatedData target_record =
-        ToCompactAssociatedData(data_value_to_erase);
-    PackedDataValueGroup group;
-    ParseGroupFromBuffer(write_accessor->second, group);
-    std::vector<uint32_t> versions =
-        ExtractRecordVersions(group, write_accessor->second.version_id);
-
-    bool found = false;
-    PackedDataValueGroup updated_group;
-    std::vector<uint32_t> updated_versions;
-    for (int i = 0; i < group.records_size(); ++i) {
-      if (!found &&
-          MessageDifferencer::Equals(group.records(i), target_record)) {
-        found = true;
-        continue;
-      }
-      *updated_group.add_records() = std::move(*group.mutable_records(i));
-      updated_versions.push_back(versions[i]);
-    }
-
-    if (!found) {
-      write_accessor.release();
-      return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-    }
-
-    if (updated_group.records_size() == 0) {
-      concurrent_map_.erase(write_accessor);
-    } else {
-      write_accessor->second =
-          PackWithRecordVersions(updated_group, updated_versions);
-    }
-    write_accessor.release();
-    return SuccessExecutionResult();
-  }
-
-  Shard& shard = shards_[GetShardIndex(key)];
-
-  absl::MutexLock lock(&shard.mutex);
-  auto it = shard.index.find(key);
-  if (it == shard.index.end()) {
-    return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-  }
-
-  CompactAssociatedData target_record =
-      ToCompactAssociatedData(data_value_to_erase);
-
-  PackedDataValueGroup group;
-  ParseGroupFromSlice(
-      shard.arena.GetPayloadSlice(it->encoded_offset,
-                                  static_cast<uint16_t>(it->payload_size)),
-      group);
-  std::vector<uint32_t> versions =
-      ExtractRecordVersions(group, static_cast<uint8_t>(it->version_id));
-
-  bool found = false;
-  PackedDataValueGroup updated_group;
-  std::vector<uint32_t> updated_versions;
-  for (int i = 0; i < group.records_size(); ++i) {
-    if (!found && MessageDifferencer::Equals(group.records(i), target_record)) {
-      found = true;
-      continue;
-    }
-    *updated_group.add_records() = std::move(*group.mutable_records(i));
-    updated_versions.push_back(versions[i]);
-  }
-
-  if (!found) {
-    return FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST);
-  }
-
-  if (updated_group.records_size() == 0) {
-    shard.arena.RecordDeadEntry(static_cast<uint16_t>(it->payload_size));
-    shard.index.erase(it);
-    return SuccessExecutionResult();
-  }
-
-  std::string serialized;
-  const uint8_t ref_version_id = SerializeGroupWithRecordVersions(
-      updated_group, updated_versions, serialized);
-  return UpsertShardEntry(shard, it, key, serialized, ref_version_id);
-}
-
 size_t MarkedDataTableStorage::TotalEntryCount() const noexcept {
   if (storage_mode_ != DataTableStorageMode::kShardedArena) {
-    return storage_mode_ == DataTableStorageMode::kPackedTbb
-               ? concurrent_map_.size()
-               : legacy_concurrent_map_.size();
+    return concurrent_map_.size();
   }
   size_t total = 0;
   for (size_t i = 0; i < kNumMarkedDataTableShards; ++i) {
@@ -1290,16 +580,6 @@ MarkedDataTableStorage::Begin() noexcept {
 MarkedDataTableStorage::MarkedDataTableImpl::iterator
 MarkedDataTableStorage::End() noexcept {
   return concurrent_map_.end();
-}
-
-MarkedDataTableStorage::LegacyMarkedDataTableImpl::iterator
-MarkedDataTableStorage::LegacyBegin() noexcept {
-  return legacy_concurrent_map_.begin();
-}
-
-MarkedDataTableStorage::LegacyMarkedDataTableImpl::iterator
-MarkedDataTableStorage::LegacyEnd() noexcept {
-  return legacy_concurrent_map_.end();
 }
 
 }  // namespace google::confidential_match

@@ -34,6 +34,7 @@ TEST(MatchRequestOptionsConvertersTest,
   EXPECT_FALSE(out.has_enable_encrypted_plaintext_pii_auto_detection());
   EXPECT_FALSE(out.has_user_data_normalizer_options());
   EXPECT_FALSE(out.has_regional_group());
+  EXPECT_FALSE(out.has_feature_flag_options());
 }
 
 TEST(MatchRequestOptionsConvertersTest,
@@ -45,6 +46,7 @@ TEST(MatchRequestOptionsConvertersTest,
   EXPECT_FALSE(out.has_enable_encrypted_plaintext_pii_auto_detection());
   EXPECT_FALSE(out.has_user_data_normalizer_options());
   EXPECT_FALSE(out.has_regional_group());
+  EXPECT_FALSE(out.has_feature_flag_options());
 }
 
 TEST(MatchRequestOptionsConvertersTest, ToBackendConvertsRegionalGroup) {
@@ -550,6 +552,98 @@ TEST(MatchRequestOptionsConvertersTest,
   api::v1::UserDataNormalizerOptions api_roundtrip;
   ASSERT_THAT(ToApi(backend_out, api_roundtrip), IsOk());
   ExpectAllNonDefaultOptions(api_roundtrip);
+}
+
+TEST(MatchRequestOptionsConvertersTest,
+     ToBackendConvertsFeatureFlagOptionsAndPreservesPresence) {
+  api::v1::MatchRequestOptions in;
+  in.mutable_feature_flag_options()
+      ->set_enable_skip_lookup_for_hash_of_invalid_string(true);
+  backend::MatchRequestOptions out;
+
+  ASSERT_THAT(ToBackend(in, out), IsOk());
+  ASSERT_TRUE(out.has_feature_flag_options());
+  EXPECT_TRUE(out.feature_flag_options()
+                  .has_enable_skip_lookup_for_hash_of_invalid_string());
+  EXPECT_TRUE(out.feature_flag_options()
+                  .enable_skip_lookup_for_hash_of_invalid_string());
+
+  in.mutable_feature_flag_options()
+      ->set_enable_skip_lookup_for_hash_of_invalid_string(false);
+  ASSERT_THAT(ToBackend(in, out), IsOk());
+  ASSERT_TRUE(out.has_feature_flag_options());
+  EXPECT_TRUE(out.feature_flag_options()
+                  .has_enable_skip_lookup_for_hash_of_invalid_string());
+  EXPECT_FALSE(out.feature_flag_options()
+                   .enable_skip_lookup_for_hash_of_invalid_string());
+}
+
+TEST(MatchRequestOptionsConvertersTest,
+     ToApiConvertsFeatureFlagOptionsAndPreservesPresence) {
+  backend::MatchRequestOptions in;
+  in.mutable_feature_flag_options()
+      ->set_enable_skip_lookup_for_hash_of_invalid_string(true);
+  api::v1::MatchRequestOptions out;
+
+  ASSERT_THAT(ToApi(in, out), IsOk());
+  ASSERT_TRUE(out.has_feature_flag_options());
+  EXPECT_TRUE(out.feature_flag_options()
+                  .has_enable_skip_lookup_for_hash_of_invalid_string());
+  EXPECT_TRUE(out.feature_flag_options()
+                  .enable_skip_lookup_for_hash_of_invalid_string());
+
+  in.mutable_feature_flag_options()
+      ->set_enable_skip_lookup_for_hash_of_invalid_string(false);
+  ASSERT_THAT(ToApi(in, out), IsOk());
+  ASSERT_TRUE(out.has_feature_flag_options());
+  EXPECT_TRUE(out.feature_flag_options()
+                  .has_enable_skip_lookup_for_hash_of_invalid_string());
+  EXPECT_FALSE(out.feature_flag_options()
+                   .enable_skip_lookup_for_hash_of_invalid_string());
+}
+
+TEST(MatchRequestOptionsConvertersTest,
+     ToBackendClearsPrePopulatedFeatureFlagOptions) {
+  api::v1::MatchRequestOptions in;
+  backend::MatchRequestOptions out;
+  out.mutable_feature_flag_options()
+      ->set_enable_skip_lookup_for_hash_of_invalid_string(true);
+
+  ASSERT_THAT(ToBackend(in, out), IsOk());
+  EXPECT_FALSE(out.has_feature_flag_options());
+}
+
+TEST(MatchRequestOptionsConvertersTest,
+     ToApiClearsPrePopulatedFeatureFlagOptions) {
+  backend::MatchRequestOptions in;
+  api::v1::MatchRequestOptions out;
+  out.mutable_feature_flag_options()
+      ->set_enable_skip_lookup_for_hash_of_invalid_string(true);
+
+  ASSERT_THAT(ToApi(in, out), IsOk());
+  EXPECT_FALSE(out.has_feature_flag_options());
+}
+
+TEST(MatchRequestOptionsConvertersTest,
+     ToBackendEmptyFeatureFlagOptionsLeavesFieldsUnsetAndClearsOut) {
+  api::v1::FeatureFlagOptions in;
+  backend::FeatureFlagOptions out;
+  out.set_enable_skip_lookup_for_hash_of_invalid_string(true);
+
+  ASSERT_THAT(ToBackend(in, out), IsOk());
+  EXPECT_FALSE(out.has_enable_skip_lookup_for_hash_of_invalid_string());
+  EXPECT_FALSE(out.enable_skip_lookup_for_hash_of_invalid_string());
+}
+
+TEST(MatchRequestOptionsConvertersTest,
+     ToApiEmptyFeatureFlagOptionsLeavesFieldsUnsetAndClearsOut) {
+  backend::FeatureFlagOptions in;
+  api::v1::FeatureFlagOptions out;
+  out.set_enable_skip_lookup_for_hash_of_invalid_string(true);
+
+  ASSERT_THAT(ToApi(in, out), IsOk());
+  EXPECT_FALSE(out.has_enable_skip_lookup_for_hash_of_invalid_string());
+  EXPECT_FALSE(out.enable_skip_lookup_for_hash_of_invalid_string());
 }
 
 }  // namespace google::confidential_match::match_service

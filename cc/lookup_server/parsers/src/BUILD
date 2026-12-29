@@ -42,6 +42,7 @@ cc_library(
         "//cc/lookup_server/crypto_client/src:crypto_client",
         "//cc/lookup_server/interface:lookup_server_interface_lib",
         "//cc/lookup_server/types:lookup_server_types_lib",
+        "//protos/core:cc_proto",
         "//protos/lookup_server/backend:cc_proto",
     ],
 )

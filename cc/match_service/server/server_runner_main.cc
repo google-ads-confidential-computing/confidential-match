@@ -19,12 +19,14 @@
 #include <unordered_set>
 #include <utility>
 
+#include "absl/base/no_destructor.h"
 #include "absl/debugging/failure_signal_handler.h"
 #include "absl/debugging/symbolize.h"
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
 #include "absl/log/initialize.h"
 #include "absl/log/log.h"
+#include "absl/log/log_sink_registry.h"
 #include "absl/status/status.h"
 #include "cc/core/common/global_logger/src/global_logger.h"
 #include "cc/core/common/uuid/src/uuid.h"
@@ -33,9 +35,11 @@
 #include "cc/core/logger/src/log_providers/console_log_provider.h"
 #include "cc/core/logger/src/log_utils.h"
 #include "cc/core/logger/src/logger.h"
+#include "cc/core/logger/stdout_log_sink.h"
 
 #include "cc/match_service/server/match_server.h"
 
+using ::google::confidential_match::StdoutLogSink;
 using ::google::confidential_match::match_service::MatchServer;
 using ::google::scp::core::EnvConfigProvider;
 using ::google::scp::core::ExecutionResult;
@@ -64,8 +68,10 @@ int main(int argc, char* argv[]) {
 
   // TODO: Read log level from environment
   // Initialize logging
-  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
+  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kError);
   absl::InitializeLog();
+  static absl::NoDestructor<StdoutLogSink> stdout_log_sink;
+  absl::AddLogSink(stdout_log_sink.get());
 
   EnvConfigProvider config_provider;
   std::unordered_set<LogLevel> log_levels;

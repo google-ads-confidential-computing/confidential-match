@@ -28,17 +28,17 @@
 #include "cc/public/core/interface/execution_result.h"
 #include "cc/public/core/test/interface/execution_result_matchers.h"
 #include "gmock/gmock.h"
-#include "google/protobuf/util/message_differencer.h"
 #include "gtest/gtest.h"
+#include "protos/core/data_value.pb.h"
 #include "protos/lookup_server/backend/data_export_info.pb.h"
 #include "protos/lookup_server/backend/match_data_row.pb.h"
 
 namespace google::confidential_match::lookup_server {
 
+using ::google::confidential_match::PiiType;
 using ::google::confidential_match::lookup_server::proto_backend::
     DataExportInfo;
 using ::google::confidential_match::lookup_server::proto_backend::MatchDataRow;
-using ::google::protobuf::util::MessageDifferencer;
 using ::google::scp::core::BytesBuffer;
 using ::google::scp::core::ExecutionResult;
 using ::google::scp::core::ExecutionResultOr;
@@ -75,8 +75,7 @@ class InMemoryMatchDataStorageTest
 
 INSTANTIATE_TEST_SUITE_P(InMemoryMatchDataStorageTests,
                          InMemoryMatchDataStorageTest,
-                         testing::Values(DataTableStorageMode::kLegacyVector,
-                                         DataTableStorageMode::kPackedTbb,
+                         testing::Values(DataTableStorageMode::kPackedTbb,
                                          DataTableStorageMode::kShardedArena));
 
 TEST_P(InMemoryMatchDataStorageTest, StartStop) {
@@ -86,91 +85,6 @@ TEST_P(InMemoryMatchDataStorageTest, StartStop) {
   EXPECT_SUCCESS(match_data_storage.Init());
   EXPECT_SUCCESS(match_data_storage.Run());
   EXPECT_SUCCESS(match_data_storage.Stop());
-}
-
-TEST_P(InMemoryMatchDataStorageTest, InsertSingleReturnsSuccess) {
-  MatchDataRow row;
-  *row.mutable_key() = kHashKey;
-  *row.add_associated_data()->mutable_key() = "pii_type";
-  *row.mutable_associated_data(0)->mutable_string_value() = "E";
-  *row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
-  row.mutable_associated_data(1)->set_bytes_value("1");
-  DataExportInfo data_export_info;
-  data_export_info.set_data_export_id("dataset_id");
-  *data_export_info.mutable_sharding_scheme()->mutable_type() =
-      kValidShardingSchemeType;
-  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
-  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-
-  ExecutionResult result = match_data_storage_->Insert(row);
-
-  EXPECT_SUCCESS(result);
-}
-
-TEST_P(InMemoryMatchDataStorageTest, InsertMultipleReturnsSuccess) {
-  MatchDataRow row;
-  *row.mutable_key() = kHashKey;
-  *row.add_associated_data()->mutable_key() = "pii_type";
-  *row.mutable_associated_data(0)->mutable_string_value() = "E";
-  *row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
-  row.mutable_associated_data(1)->set_bytes_value("1");
-  MatchDataRow row2;
-  row2.CopyFrom(row);
-  row2.mutable_associated_data(1)->set_bytes_value("2");
-  DataExportInfo data_export_info;
-  data_export_info.set_data_export_id("dataset_id");
-  *data_export_info.mutable_sharding_scheme()->mutable_type() =
-      kValidShardingSchemeType;
-  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
-  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-
-  ExecutionResult result = match_data_storage_->Insert(row);
-  ExecutionResult result2 = match_data_storage_->Insert(row2);
-
-  EXPECT_SUCCESS(result);
-  EXPECT_SUCCESS(result2);
-}
-
-TEST_P(InMemoryMatchDataStorageTest, InsertDuplicateReturnsSuccess) {
-  MatchDataRow row;
-  *row.mutable_key() = kHashKey;
-  *row.add_associated_data()->mutable_key() = "pii_type";
-  *row.mutable_associated_data(0)->mutable_string_value() = "E";
-  *row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
-  row.mutable_associated_data(1)->set_bytes_value("1");
-  DataExportInfo data_export_info;
-  data_export_info.set_data_export_id("dataset_id");
-  *data_export_info.mutable_sharding_scheme()->mutable_type() =
-      kValidShardingSchemeType;
-  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
-  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-
-  ExecutionResult result = match_data_storage_->Insert(row);
-  ExecutionResult result2 = match_data_storage_->Insert(row);
-
-  EXPECT_SUCCESS(result);
-  EXPECT_SUCCESS(result2);
-}
-
-TEST_P(InMemoryMatchDataStorageTest, InsertHashKeyInvalidLengthReturnsError) {
-  MatchDataRow row;
-  *row.mutable_key() = kHashKeyInvalidLength;
-  *row.add_associated_data()->mutable_key() = "pii_type";
-  *row.mutable_associated_data(0)->mutable_string_value() = "E";
-  *row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
-  row.mutable_associated_data(1)->set_bytes_value("1");
-  DataExportInfo data_export_info;
-  data_export_info.set_data_export_id("dataset_id");
-  *data_export_info.mutable_sharding_scheme()->mutable_type() =
-      kValidShardingSchemeType;
-  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
-  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-
-  ExecutionResult result = match_data_storage_->Insert(row);
-
-  EXPECT_THAT(
-      result,
-      ResultIs(FailureExecutionResult(MATCH_DATA_STORAGE_INVALID_KEY_ERROR)));
 }
 
 TEST_P(InMemoryMatchDataStorageTest, ReplaceNonexistentRowReturnsSuccess) {
@@ -214,7 +128,7 @@ TEST_P(InMemoryMatchDataStorageTest, ReplaceExistingRowReturnsSuccess) {
       kValidShardingSchemeType;
   data_export_info.mutable_sharding_scheme()->set_num_shards(1);
   EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-  EXPECT_SUCCESS(match_data_storage_->Insert(row));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey, {row}));
   MatchDataRow row2;
   row2.CopyFrom(row);
   row2.mutable_associated_data(1)->set_bytes_value("2");
@@ -316,7 +230,7 @@ TEST_P(InMemoryMatchDataStorageTest, GetSingleEntryReturnsMatch) {
       kValidShardingSchemeType;
   data_export_info.mutable_sharding_scheme()->set_num_shards(1);
   EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-  EXPECT_SUCCESS(match_data_storage_->Insert(row));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey, {row}));
   EXPECT_SUCCESS(match_data_storage_->FinalizeUpdate());
 
   ExecutionResultOr<std::vector<MatchDataRow>> result_or =
@@ -333,24 +247,17 @@ TEST_P(InMemoryMatchDataStorageTest, GetMultipleEntriesReturnsMatches) {
   *row.mutable_associated_data(0)->mutable_string_value() = "E";
   *row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
   row.mutable_associated_data(1)->set_bytes_value("1");
+  MatchDataRow row2;
+  row2.CopyFrom(row);
+  row2.mutable_associated_data(1)->set_bytes_value("2");
   DataExportInfo data_export_info;
   data_export_info.set_data_export_id("dataset_id");
   *data_export_info.mutable_sharding_scheme()->mutable_type() =
       kValidShardingSchemeType;
   data_export_info.mutable_sharding_scheme()->set_num_shards(1);
   EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-  EXPECT_SUCCESS(match_data_storage_->Insert(row));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey, {row, row2}));
   EXPECT_SUCCESS(match_data_storage_->FinalizeUpdate());
-  MatchDataRow row2;
-  row2.CopyFrom(row);
-  row2.mutable_associated_data(1)->set_bytes_value("2");
-  DataExportInfo data_export_info2;
-  data_export_info2.set_data_export_id("dataset_id2");
-  *data_export_info2.mutable_sharding_scheme()->mutable_type() =
-      kValidShardingSchemeType;
-  data_export_info2.mutable_sharding_scheme()->set_num_shards(2);
-  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info2));
-  EXPECT_SUCCESS(match_data_storage_->Insert(row2));
 
   ExecutionResultOr<std::vector<MatchDataRow>> result_or =
       match_data_storage_->Get(kHashKey);
@@ -373,10 +280,10 @@ TEST_P(InMemoryMatchDataStorageTest, GetCanceledUpdateReturnsMatch) {
       kValidShardingSchemeType;
   data_export_info.mutable_sharding_scheme()->set_num_shards(1);
   EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-  EXPECT_SUCCESS(match_data_storage_->Insert(row));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey, {row}));
   EXPECT_SUCCESS(match_data_storage_->FinalizeUpdate());
   MatchDataRow row2;
-  *row2.mutable_key() = kHashKey;
+  *row2.mutable_key() = kHashKey2;
   *row2.add_associated_data()->mutable_key() = "pii_type";
   *row2.mutable_associated_data(0)->mutable_string_value() = "E";
   *row2.add_associated_data()->mutable_key() = "encrypted_gaia_id";
@@ -387,57 +294,18 @@ TEST_P(InMemoryMatchDataStorageTest, GetCanceledUpdateReturnsMatch) {
       kValidShardingSchemeType;
   data_export_info2.mutable_sharding_scheme()->set_num_shards(1);
   EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info2));
-  EXPECT_SUCCESS(match_data_storage_->Insert(row2));
+  EXPECT_SUCCESS(match_data_storage_->Replace(kHashKey2, {row2}));
   EXPECT_SUCCESS(match_data_storage_->CancelUpdate());
 
   ExecutionResultOr<std::vector<MatchDataRow>> result_or =
       match_data_storage_->Get(kHashKey);
+  ExecutionResultOr<std::vector<MatchDataRow>> result_or2 =
+      match_data_storage_->Get(kHashKey2);
 
   EXPECT_SUCCESS(result_or);
-  EXPECT_THAT(*result_or,
-              UnorderedElementsAre(EqualsProto(row), EqualsProto(row2)));
-}
-
-TEST_P(InMemoryMatchDataStorageTest, RemoveNonexistentReturnsSuccess) {
-  MatchDataRow row;
-  DataExportInfo data_export_info;
-  data_export_info.set_data_export_id("dataset_id");
-  *data_export_info.mutable_sharding_scheme()->mutable_type() =
-      kValidShardingSchemeType;
-  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
-  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-
-  ExecutionResult result = match_data_storage_->Remove(row);
-
-  EXPECT_SUCCESS(result);
-}
-
-TEST_P(InMemoryMatchDataStorageTest, RemoveExistingEntryReturnsSuccess) {
-  MatchDataRow row;
-  *row.mutable_key() = kHashKey;
-  *row.add_associated_data()->mutable_key() = "pii_type";
-  *row.mutable_associated_data(0)->mutable_string_value() = "E";
-  *row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
-  row.mutable_associated_data(1)->set_bytes_value("1");
-  DataExportInfo data_export_info;
-  data_export_info.set_data_export_id("dataset_id");
-  *data_export_info.mutable_sharding_scheme()->mutable_type() =
-      kValidShardingSchemeType;
-  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
-  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
-  EXPECT_SUCCESS(match_data_storage_->Insert(row));
-  MatchDataRow row_to_remove;
-  row_to_remove.CopyFrom(row);
-  row_to_remove.mutable_associated_data(1)->set_bytes_value("2");
-  EXPECT_SUCCESS(match_data_storage_->Insert(row_to_remove));
-
-  ExecutionResult result = match_data_storage_->Remove(row_to_remove);
-
-  EXPECT_SUCCESS(result);
-  ExecutionResultOr<std::vector<MatchDataRow>> remaining =
-      match_data_storage_->Get(kHashKey);
-  EXPECT_SUCCESS(remaining.result());
-  EXPECT_THAT(*remaining, ElementsAre(EqualsProto(row)));
+  EXPECT_THAT(*result_or, ElementsAre(EqualsProto(row)));
+  EXPECT_SUCCESS(result_or2);
+  EXPECT_THAT(*result_or2, ElementsAre(EqualsProto(row2)));
 }
 
 TEST_P(InMemoryMatchDataStorageTest, StartUpdateReturnsSuccess) {
@@ -543,12 +411,19 @@ TEST_P(InMemoryMatchDataStorageTest,
 }
 
 TEST_P(InMemoryMatchDataStorageTest,
-       InsertWithOversizedValueSkipsEntryAndReturnsSuccess) {
-  MatchDataRow oversized_row;
-  *oversized_row.mutable_key() = kHashKey;
-  *oversized_row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
-  oversized_row.mutable_associated_data(0)->set_bytes_value(
-      std::string(66000, 'X'));
+       ReplaceCompactAssociatedDataReturnsSuccessAndRoundTrips) {
+  MatchDataRow phone_row;
+  *phone_row.mutable_key() = kHashKey;
+  phone_row.mutable_compact_associated_data()->set_pii_type(
+      PiiType::PII_TYPE_PHONE_NUMBER);
+  phone_row.mutable_compact_associated_data()->add_encrypted_gaia_ids("1");
+  phone_row.mutable_compact_associated_data()->add_encrypted_gaia_ids("2");
+
+  MatchDataRow email_row;
+  *email_row.mutable_key() = kHashKey;
+  email_row.mutable_compact_associated_data()->set_pii_type(
+      PiiType::PII_TYPE_EMAIL);
+  email_row.mutable_compact_associated_data()->add_encrypted_gaia_ids("3");
 
   DataExportInfo data_export_info;
   data_export_info.set_data_export_id("dataset_id");
@@ -557,15 +432,90 @@ TEST_P(InMemoryMatchDataStorageTest,
   data_export_info.mutable_sharding_scheme()->set_num_shards(1);
   EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
 
-  EXPECT_SUCCESS(match_data_storage_->Insert(oversized_row));
+  ExecutionResult result =
+      match_data_storage_->Replace(kHashKey, {phone_row, email_row});
+
+  EXPECT_SUCCESS(result);
+  EXPECT_SUCCESS(match_data_storage_->FinalizeUpdate());
+
+  MatchDataRow expected_phone;
+  *expected_phone.mutable_key() = kHashKey;
+  *expected_phone.add_associated_data()->mutable_key() = "pii_type";
+  *expected_phone.mutable_associated_data(0)->mutable_string_value() = "P";
+  *expected_phone.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  expected_phone.mutable_associated_data(1)->set_bytes_value("1");
+  *expected_phone.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  expected_phone.mutable_associated_data(2)->set_bytes_value("2");
+
+  MatchDataRow expected_email;
+  *expected_email.mutable_key() = kHashKey;
+  *expected_email.add_associated_data()->mutable_key() = "pii_type";
+  *expected_email.mutable_associated_data(0)->mutable_string_value() = "E";
+  *expected_email.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  expected_email.mutable_associated_data(1)->set_bytes_value("3");
+
   ExecutionResultOr<std::vector<MatchDataRow>> get_result_or =
       match_data_storage_->Get(kHashKey);
   EXPECT_SUCCESS(get_result_or);
-  if (GetParam() == DataTableStorageMode::kShardedArena) {
-    EXPECT_THAT(*get_result_or, IsEmpty());
-  } else {
-    EXPECT_THAT(*get_result_or, ElementsAre(EqualsProto(oversized_row)));
-  }
+  EXPECT_THAT(*get_result_or,
+              UnorderedElementsAre(EqualsProto(expected_phone),
+                                   EqualsProto(expected_email)));
+}
+
+TEST_P(InMemoryMatchDataStorageTest,
+       ReplaceMixedCompactAndLegacyRowsReturnsError) {
+  MatchDataRow compact_row;
+  *compact_row.mutable_key() = kHashKey;
+  compact_row.mutable_compact_associated_data()->set_pii_type(
+      PiiType::PII_TYPE_EMAIL);
+  compact_row.mutable_compact_associated_data()->add_encrypted_gaia_ids("1");
+
+  MatchDataRow legacy_row;
+  *legacy_row.mutable_key() = kHashKey;
+  *legacy_row.add_associated_data()->mutable_key() = "pii_type";
+  *legacy_row.mutable_associated_data(0)->mutable_string_value() = "P";
+  *legacy_row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  legacy_row.mutable_associated_data(1)->set_bytes_value("2");
+
+  DataExportInfo data_export_info;
+  data_export_info.set_data_export_id("dataset_id");
+  *data_export_info.mutable_sharding_scheme()->mutable_type() =
+      kValidShardingSchemeType;
+  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
+  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
+
+  ExecutionResult result =
+      match_data_storage_->Replace(kHashKey, {compact_row, legacy_row});
+
+  EXPECT_THAT(
+      result,
+      ResultIs(FailureExecutionResult(MATCH_DATA_STORAGE_REPLACE_ERROR)));
+}
+
+TEST_P(InMemoryMatchDataStorageTest,
+       ReplaceRowWithBothCompactAndLegacyDataReturnsError) {
+  MatchDataRow both_row;
+  *both_row.mutable_key() = kHashKey;
+  both_row.mutable_compact_associated_data()->set_pii_type(
+      PiiType::PII_TYPE_EMAIL);
+  both_row.mutable_compact_associated_data()->add_encrypted_gaia_ids("1");
+  *both_row.add_associated_data()->mutable_key() = "pii_type";
+  *both_row.mutable_associated_data(0)->mutable_string_value() = "P";
+  *both_row.add_associated_data()->mutable_key() = "encrypted_gaia_id";
+  both_row.mutable_associated_data(1)->set_bytes_value("2");
+
+  DataExportInfo data_export_info;
+  data_export_info.set_data_export_id("dataset_id");
+  *data_export_info.mutable_sharding_scheme()->mutable_type() =
+      kValidShardingSchemeType;
+  data_export_info.mutable_sharding_scheme()->set_num_shards(1);
+  EXPECT_SUCCESS(match_data_storage_->StartUpdate(data_export_info));
+
+  ExecutionResult result = match_data_storage_->Replace(kHashKey, {both_row});
+
+  EXPECT_THAT(
+      result,
+      ResultIs(FailureExecutionResult(MATCH_DATA_STORAGE_REPLACE_ERROR)));
 }
 
 }  // namespace google::confidential_match::lookup_server

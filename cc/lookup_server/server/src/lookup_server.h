@@ -115,10 +115,7 @@ struct LookupServerParameters {
   // Configures the expected entry count across shards (when sharded arena
   // storage is enabled) or initial OneTBB hash bucket count, or 0 for default.
   uint64_t storage_hash_bucket_count_ = 0;
-  // Whether to enable packed storage in the in-memory data table.
-  bool enable_packed_storage = false;
-  // Whether to enable sharded arena storage in the in-memory data table
-  // (supersedes enable_packed_storage when enabled).
+  // Whether to enable sharded arena storage in the in-memory data table.
   bool enable_sharded_arena_storage = false;
   // Configures the maximum number of match data files to read concurrently.
   uint64_t max_concurrent_streamed_file_reads = 100;

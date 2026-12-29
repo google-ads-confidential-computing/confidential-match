@@ -28,16 +28,8 @@ DEFINE_ERROR_CODE(MATCH_DATA_STORAGE_FETCH_ERROR, MATCH_DATA_STORAGE, 0x0001,
                   "Failed to fetch the match data.",
                   scp::core::errors::HttpStatusCode::INTERNAL_SERVER_ERROR)
 
-DEFINE_ERROR_CODE(MATCH_DATA_STORAGE_INSERT_ERROR, MATCH_DATA_STORAGE, 0x0002,
-                  "Failed to insert the match data.",
-                  scp::core::errors::HttpStatusCode::INTERNAL_SERVER_ERROR)
-
 DEFINE_ERROR_CODE(MATCH_DATA_STORAGE_REPLACE_ERROR, MATCH_DATA_STORAGE, 0x0003,
                   "Failed to replace the match data.",
-                  scp::core::errors::HttpStatusCode::INTERNAL_SERVER_ERROR)
-
-DEFINE_ERROR_CODE(MATCH_DATA_STORAGE_REMOVE_ERROR, MATCH_DATA_STORAGE, 0x0004,
-                  "Failed to remove the match data.",
                   scp::core::errors::HttpStatusCode::INTERNAL_SERVER_ERROR)
 
 DEFINE_ERROR_CODE(MATCH_DATA_STORAGE_INVALID_KEY_ERROR, MATCH_DATA_STORAGE,

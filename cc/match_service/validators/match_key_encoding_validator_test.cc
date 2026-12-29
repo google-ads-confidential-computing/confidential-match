@@ -78,4 +78,24 @@ TEST(MatchKeyEncodingValidatorTest,
               StatusIs(StatusCode::kInternal));
 }
 
+TEST(MatchKeyEncodingValidatorTest,
+     IsBase64Sha256OfInvalidStringMatchesEmptyStringHashes) {
+  // Empty string is not a Base64-encoded SHA-256("").
+  EXPECT_FALSE(IsBase64Sha256OfInvalidString(""));
+  // Padded Base64-encoded SHA-256("").
+  EXPECT_TRUE(IsBase64Sha256OfInvalidString(
+      "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="));
+  // Unpadded Base64-encoded SHA-256("").
+  EXPECT_TRUE(IsBase64Sha256OfInvalidString(
+      "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"));
+  // Arbitrary non-empty Base64 string (">_>").
+  EXPECT_FALSE(IsBase64Sha256OfInvalidString("Pl8+"));
+  // Base64-encoded SHA-256("test").
+  EXPECT_FALSE(IsBase64Sha256OfInvalidString(
+      "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="));
+  // Malformed Base64-encoded SHA-256("") with extra padding.
+  EXPECT_FALSE(IsBase64Sha256OfInvalidString(
+      "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=="));
+}
+
 }  // namespace google::confidential_match::match_service

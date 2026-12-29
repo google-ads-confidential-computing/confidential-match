@@ -24,9 +24,8 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "cc/core/interface/type_def.h"
-#include "cc/public/core/interface/execution_result.h"
-
 #include "cc/lookup_server/interface/match_data_storage_interface.h"
+#include "cc/public/core/interface/execution_result.h"
 #include "protos/lookup_server/backend/data_export_info.pb.h"
 #include "protos/lookup_server/backend/match_data_row.pb.h"
 #include "protos/lookup_server/backend/service_status.pb.h"
@@ -65,19 +64,9 @@ class FakeMatchDataStorage : public MatchDataStorageInterface {
     return scp::core::SuccessExecutionResult();
   }
 
-  scp::core::ExecutionResult Insert(
-      const proto_backend::MatchDataRow& row) noexcept override {
-    return scp::core::SuccessExecutionResult();
-  }
-
   scp::core::ExecutionResult Replace(
       absl::string_view key,
       absl::Span<const proto_backend::MatchDataRow> rows) noexcept override {
-    return scp::core::SuccessExecutionResult();
-  }
-
-  scp::core::ExecutionResult Remove(
-      const proto_backend::MatchDataRow& row) noexcept override {
     return scp::core::SuccessExecutionResult();
   }
 

@@ -29,7 +29,9 @@
 namespace google::confidential_match {
 namespace {
 
+using ::google::confidential_match::CompactAssociatedData;
 using ::google::confidential_match::DataValue;
+using ::google::confidential_match::PiiType;
 using ::google::scp::core::ExecutionResult;
 using ::google::scp::core::ExecutionResultOr;
 using ::google::scp::core::FailureExecutionResult;
@@ -63,65 +65,8 @@ class MarkedDataTableTest
 };
 
 INSTANTIATE_TEST_SUITE_P(MarkedDataTableTests, MarkedDataTableTest,
-                         testing::Values(DataTableStorageMode::kLegacyVector,
-                                         DataTableStorageMode::kPackedTbb,
+                         testing::Values(DataTableStorageMode::kPackedTbb,
                                          DataTableStorageMode::kShardedArena));
-
-TEST_P(MarkedDataTableTest, InsertSingleReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-
-  ExecutionResult result = data_table_.Insert(kHash, data_value);
-
-  EXPECT_SUCCESS(result);
-}
-
-TEST_P(MarkedDataTableTest, InsertMultipleReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value2.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId2));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-
-  ExecutionResult result = data_table_.Insert(kHash, data_value);
-  ExecutionResult result2 = data_table_.Insert(kHash, data_value2);
-
-  EXPECT_SUCCESS(result);
-  EXPECT_SUCCESS(result2);
-}
-
-TEST_P(MarkedDataTableTest, InsertWithoutStartUpdateReturnsFailure) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-
-  ExecutionResult result = data_table_.Insert(kHash, data_value);
-
-  EXPECT_THAT(result, ResultIs(FailureExecutionResult(
-                          VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS)));
-}
-
-TEST_P(MarkedDataTableTest, InsertDuplicateReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-
-  ExecutionResult result = data_table_.Insert(kHash, data_value);
-  ExecutionResult duplicate_result = data_table_.Insert(kHash, data_value);
-
-  EXPECT_SUCCESS(result);
-  EXPECT_SUCCESS(duplicate_result);
-}
 
 TEST_P(MarkedDataTableTest, FindNonexistentReturnsFailure) {
   DataValue data_value;
@@ -129,7 +74,7 @@ TEST_P(MarkedDataTableTest, FindNonexistentReturnsFailure) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
 
   std::vector<DataValue> out;
@@ -147,7 +92,7 @@ TEST_P(MarkedDataTableTest, FindNonexistentPendingUpdateReturnsFailure) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash2, out);
@@ -164,7 +109,7 @@ TEST_P(MarkedDataTableTest, FindExistingRecordPendingUpdateReturnsSuccess) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash, out);
@@ -179,7 +124,7 @@ TEST_P(MarkedDataTableTest, FindExistingRecordNoPendingUpdateReturnsSuccess) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
 
   std::vector<DataValue> out;
@@ -195,26 +140,8 @@ TEST_P(MarkedDataTableTest, FindExistingRecordCanceledUpdateReturnsSuccess) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.CancelUpdate());
-
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(read_result);
-  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value)));
-}
-
-TEST_P(MarkedDataTableTest, FindPendingNewVersionedUpdateReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-  EXPECT_SUCCESS(data_table_.FinalizeUpdate());
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash, out);
@@ -229,14 +156,14 @@ TEST_P(MarkedDataTableTest, FindPendingOldVersionedRecordReturnsSuccess) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value2.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId2));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash2, {data_value2}));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash, out);
@@ -246,20 +173,20 @@ TEST_P(MarkedDataTableTest, FindPendingOldVersionedRecordReturnsSuccess) {
 }
 
 TEST_P(MarkedDataTableTest,
-       FindPendingAndFinalizedRecordsSameHashReturnsSuccess) {
+       FindPendingReplacedMultipleRecordsReturnsSuccess) {
   DataValue data_value;
   *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value2.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId2));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value, data_value2}));
 
   std::vector<DataValue> out;
   ExecutionResult read_result = data_table_.Find(kHash, out);
@@ -270,20 +197,20 @@ TEST_P(MarkedDataTableTest,
 }
 
 TEST_P(MarkedDataTableTest,
-       FindFinalizedDroppedRecordSameHashReturnsRemainingElement) {
+       FindFinalizedReplacedRecordReturnsUpdatedElement) {
   DataValue data_value;
   *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value2.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId2));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value2}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
 
   std::vector<DataValue> out;
@@ -300,14 +227,14 @@ TEST_P(MarkedDataTableTest,
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value2.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId2));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-  EXPECT_SUCCESS(data_table_.Insert(kHash2, data_value2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash2, {data_value2}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
 
   std::vector<DataValue> out;
@@ -325,10 +252,10 @@ TEST_P(MarkedDataTableTest, FindCanceledRetriedRecordSameHashReturnsElement) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.CancelUpdate());
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
 
   std::vector<DataValue> out;
@@ -339,24 +266,30 @@ TEST_P(MarkedDataTableTest, FindCanceledRetriedRecordSameHashReturnsElement) {
 }
 
 TEST_P(MarkedDataTableTest,
-       FindCanceledDroppedRecordSameHashReturnsRemainingElement) {
+       FindCanceledInitialUpdateDropsStaleKeyAfterNextFinalize) {
   DataValue data_value;
   *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.CancelUpdate());
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value2.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId2));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value2));
+  EXPECT_SUCCESS(data_table_.Replace(kHash2, {data_value2}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
 
+  std::vector<DataValue> stale_out;
+  EXPECT_THAT(
+      data_table_.Find(kHash, stale_out),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+  EXPECT_THAT(stale_out, IsEmpty());
+
   std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
+  ExecutionResult read_result = data_table_.Find(kHash2, out);
 
   EXPECT_SUCCESS(read_result);
   EXPECT_THAT(out, ElementsAre(EqualsProto(data_value2)));
@@ -389,7 +322,7 @@ TEST_P(MarkedDataTableTest, ReplaceExistingSameUpdateReturnsSuccess) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   DataValue data_value2;
   *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value2.mutable_associated_data(0)->set_bytes_value(
@@ -410,7 +343,7 @@ TEST_P(MarkedDataTableTest, ReplaceExistingNewPendingUpdateReturnsSuccess) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
   DataValue data_value2;
@@ -425,6 +358,58 @@ TEST_P(MarkedDataTableTest, ReplaceExistingNewPendingUpdateReturnsSuccess) {
   std::vector<DataValue> out;
   EXPECT_SUCCESS(data_table_.Find(kHash, out));
   EXPECT_THAT(out, ElementsAre(EqualsProto(data_value2)));
+}
+
+TEST_P(MarkedDataTableTest,
+       ReplaceCompactAssociatedDataReturnsSuccessAndRoundTrips) {
+  CompactAssociatedData phone_compact;
+  phone_compact.set_pii_type(PiiType::PII_TYPE_PHONE_NUMBER);
+  phone_compact.add_encrypted_gaia_ids(std::string(kEncryptedGaiaId));
+
+  CompactAssociatedData email_compact;
+  email_compact.set_pii_type(PiiType::PII_TYPE_EMAIL);
+  email_compact.add_encrypted_gaia_ids(std::string(kEncryptedGaiaId2));
+
+  std::vector<CompactAssociatedData> compact_records = {phone_compact,
+                                                        email_compact};
+  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
+
+  ExecutionResult result = data_table_.Replace(kHash, compact_records);
+
+  EXPECT_SUCCESS(result);
+  EXPECT_SUCCESS(data_table_.FinalizeUpdate());
+
+  DataValue expected_phone;
+  *expected_phone.add_associated_data()->mutable_key() = "pii_type";
+  expected_phone.mutable_associated_data(0)->set_string_value("P");
+  *expected_phone.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
+  expected_phone.mutable_associated_data(1)->set_bytes_value(
+      std::string(kEncryptedGaiaId));
+
+  DataValue expected_email;
+  *expected_email.add_associated_data()->mutable_key() = "pii_type";
+  expected_email.mutable_associated_data(0)->set_string_value("E");
+  *expected_email.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
+  expected_email.mutable_associated_data(1)->set_bytes_value(
+      std::string(kEncryptedGaiaId2));
+
+  std::vector<DataValue> out;
+  EXPECT_SUCCESS(data_table_.Find(kHash, out));
+  EXPECT_THAT(out, UnorderedElementsAre(EqualsProto(expected_phone),
+                                        EqualsProto(expected_email)));
+}
+
+TEST_P(MarkedDataTableTest,
+       ReplaceCompactAssociatedDataWithoutStartUpdateReturnsError) {
+  CompactAssociatedData compact;
+  compact.set_pii_type(PiiType::PII_TYPE_EMAIL);
+  compact.add_encrypted_gaia_ids(std::string(kEncryptedGaiaId));
+  std::vector<CompactAssociatedData> compact_records = {compact};
+
+  ExecutionResult result = data_table_.Replace(kHash, compact_records);
+
+  EXPECT_THAT(result, ResultIs(FailureExecutionResult(
+                          VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS)));
 }
 
 TEST_P(MarkedDataTableTest, ReplaceWithoutStartUpdateReturnsFailure) {
@@ -446,7 +431,7 @@ TEST_P(MarkedDataTableTest, ReplaceExistingSameRecordSameUpdateReturnsSuccess) {
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   std::vector<DataValue> data_values = {data_value};
 
   ExecutionResult result = data_table_.Replace(kHash, data_values);
@@ -464,7 +449,7 @@ TEST_P(MarkedDataTableTest,
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
   std::vector<DataValue> data_values = {data_value};
@@ -477,181 +462,14 @@ TEST_P(MarkedDataTableTest,
   EXPECT_THAT(out, ElementsAre(EqualsProto(data_value)));
 }
 
-TEST_P(MarkedDataTableTest, EraseRecordSameUpdateReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash, data_value);
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(erase_result);
-  EXPECT_THAT(
-      read_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-  EXPECT_THAT(out, IsEmpty());
-}
-
-TEST_P(MarkedDataTableTest, EraseRecordNewPendingUpdateReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-  EXPECT_SUCCESS(data_table_.FinalizeUpdate());
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash, data_value);
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(erase_result);
-  EXPECT_THAT(
-      read_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-  EXPECT_THAT(out, IsEmpty());
-}
-
-TEST_P(MarkedDataTableTest, EraseRecordSharingHashReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value2.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId2));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value2));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash, data_value);
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(erase_result);
-  EXPECT_SUCCESS(read_result);
-  EXPECT_THAT(out, ElementsAre(EqualsProto(data_value2)));
-}
-
-TEST_P(MarkedDataTableTest, EraseRecordWithoutStartUpdateReturnsFailure) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-
-  ExecutionResult result = data_table_.Erase(kHash, data_value);
-
-  EXPECT_THAT(result, ResultIs(FailureExecutionResult(
-                          VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS)));
-}
-
-TEST_P(MarkedDataTableTest, EraseRecordNonexistentReturnsFailure) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value2.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId2));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash, data_value2);
-
-  EXPECT_THAT(
-      erase_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-}
-
-TEST_P(MarkedDataTableTest, EraseKeySameUpdateReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash);
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(erase_result);
-  EXPECT_THAT(
-      read_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-  EXPECT_THAT(out, IsEmpty());
-}
-
-TEST_P(MarkedDataTableTest, EraseKeyNewPendingUpdateReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-  EXPECT_SUCCESS(data_table_.FinalizeUpdate());
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId2));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash);
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(erase_result);
-  EXPECT_THAT(
-      read_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-  EXPECT_THAT(out, IsEmpty());
-}
-
-TEST_P(MarkedDataTableTest, EraseKeySharingHashReturnsSuccess) {
-  DataValue data_value;
-  *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value2.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId2));
-  EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value2));
-
-  ExecutionResult erase_result = data_table_.Erase(kHash);
-  std::vector<DataValue> out;
-  ExecutionResult read_result = data_table_.Find(kHash, out);
-
-  EXPECT_SUCCESS(erase_result);
-  EXPECT_THAT(
-      read_result,
-      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
-  EXPECT_THAT(out, IsEmpty());
-}
-
-TEST_P(MarkedDataTableTest, EraseKeyWithoutStartUpdateReturnsFailure) {
-  EXPECT_THAT(data_table_.Erase(kHash),
-              ResultIs(FailureExecutionResult(
-                  VERSIONED_DATA_TABLE_NO_UPDATE_IN_PROGRESS)));
-}
-
 TEST_P(MarkedDataTableTest,
        StartUpdateWithInProgressUpdateSameDatasetIdReturnsFailure) {
   DataValue data_value;
   *data_value.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
   data_value.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId));
-  DataValue data_value2;
-  *data_value2.add_associated_data()->mutable_key() = kEncryptedGaiaIdKey;
-  data_value2.mutable_associated_data(0)->set_bytes_value(
-      std::string(kEncryptedGaiaId2));
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
-  EXPECT_SUCCESS(data_table_.Insert(kHash, data_value));
+  EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
 
   ExecutionResult second_update = data_table_.StartUpdate(kDatasetId);
 
@@ -811,18 +629,18 @@ TEST_P(MarkedDataTableTest,
   data_value2.mutable_associated_data(0)->set_bytes_value(
       std::string(kEncryptedGaiaId2));
 
-  // Commit an initial dataset on kHash (version 1). Then cancel 254 updates
-  // with distinct dataset IDs (versions 0 and 2..254). Write kHash3 only
+  // Commit an initial dataset on kHash (version 1). Then cancel 255 updates
+  // with distinct dataset IDs (versions 0 and 2..255). Write kHash3 only
   // during the first canceled update (version 0) and leave it untouched during
-  // the remaining cancellations. When the next update starts at version 255
-  // (kMixedVersionId), version IDs are reclaimed and version 0 is reused by
+  // the remaining cancellations. When the next update starts at version 256
+  // (> uint8_t max), version IDs are reclaimed and version 0 is reused by
   // "final-dataset"; verifying kHash3 is gone proves RemoveUnmatchedDataEntries
   // purged stale canceled data during reclamation so it cannot be resurrected.
   EXPECT_SUCCESS(data_table_.StartUpdate(kDatasetId));
   EXPECT_SUCCESS(data_table_.Replace(kHash, {data_value}));
   EXPECT_SUCCESS(data_table_.FinalizeUpdate());
 
-  for (int i = 1; i <= 254; ++i) {
+  for (int i = 1; i <= 255; ++i) {
     EXPECT_SUCCESS(
         data_table_.StartUpdate("canceled-dataset-" + std::to_string(i)));
     if (i == 1) {
@@ -833,8 +651,25 @@ TEST_P(MarkedDataTableTest,
     EXPECT_SUCCESS(data_table_.CancelUpdate());
   }
 
-  // Starting "final-dataset" triggers reclamation and reuses version 0.
+  // All 255 canceled updates fit within 0..255 without reclaiming yet, so
+  // kHash3 from the first canceled update must still be present before
+  // starting the next update (version 256).
+  std::vector<DataValue> pre_reclaim_out3;
+  EXPECT_SUCCESS(data_table_.Find(kHash3, pre_reclaim_out3));
+  EXPECT_THAT(pre_reclaim_out3, ElementsAre(EqualsProto(data_value)));
+
+  // Starting "final-dataset" triggers reclamation at version 256, purging
+  // stale canceled keys (kHash2, kHash3) and reusing version 0.
   EXPECT_SUCCESS(data_table_.StartUpdate("final-dataset"));
+
+  std::vector<DataValue> post_reclaim_out2;
+  EXPECT_THAT(
+      data_table_.Find(kHash2, post_reclaim_out2),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
+  std::vector<DataValue> post_reclaim_out3;
+  EXPECT_THAT(
+      data_table_.Find(kHash3, post_reclaim_out3),
+      ResultIs(FailureExecutionResult(DATA_TABLE_ENTRY_DOES_NOT_EXIST)));
 
   // Active dataset on kHash remains intact across version-ID reclamation.
   std::vector<DataValue> active_out;
